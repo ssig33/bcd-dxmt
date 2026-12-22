@@ -1,3 +1,4 @@
+#include <atomic>
 #include "d3d11_device.hpp"
 #include "d3d11_private.h"
 #include "dxmt_format.hpp"
@@ -306,6 +307,16 @@ CreateMTLTextureDescriptorInternal(
     DXGI_FORMAT Format, WMTTextureInfo *pDescOut) {
   if (Width == 0 || Height == 0 || Depth == 0 || ArraySize == 0 || SampleCount == 0)
     return E_INVALIDARG;
+
+  // Modified by BCD (2026-12-02, internal DXMT texture bounds)
+  if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
+      (Width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || Height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+       ArraySize > D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)) {
+    static std::atomic<unsigned> refused{0};
+    if (++refused <= 8)
+      WARN("[dxmt-tex-limit] internal 2D texture refused ", Width, "x", Height, " array=", ArraySize);
+    return E_INVALIDARG;
+  }
 
   MTL_DXGI_FORMAT_DESC metal_format;
   if (FAILED(MTLQueryDXGIFormat(pDevice->GetMTLDevice(), Format, metal_format))) {

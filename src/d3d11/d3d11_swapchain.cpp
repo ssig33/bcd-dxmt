@@ -480,12 +480,20 @@ public:
   ResizeBuffers(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT Format,
                 UINT flags) override {
     /* BufferCount ignored */
+    // Modified by BCD (2026-12-02, internal DXMT texture bounds)
     if (Width == 0 || Height == 0) {
-      wsi::getWindowSize(hWnd, &desc_.Width, &desc_.Height);
-    } else {
-      desc_.Width = Width;
-      desc_.Height = Height;
+      Width = desc_.Width;
+      Height = desc_.Height;
+      wsi::getWindowSize(hWnd, &Width, &Height);
     }
+    if (Width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || Height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+      static std::atomic<unsigned> refused{0};
+      if (++refused <= 8)
+        WARN("[dxmt-tex-limit] ResizeBuffers refused ", Width, "x", Height);
+      return DXGI_ERROR_INVALID_CALL;
+    }
+    desc_.Width = Width;
+    desc_.Height = Height;
     if (Format != DXGI_FORMAT_UNKNOWN) {
       if (ConvertSwapChainFormat(Format) != WMTPixelFormatInvalid)
         desc_.Format = Format;
