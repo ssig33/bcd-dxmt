@@ -5645,10 +5645,43 @@ thunk32_DXSOCompile(void *args) {
 
 #endif /* DXMT_NATIVE */
 
+/* madeira-bcd: gpu-error info (night round 2026-11-11, T3 S14: Sekiro's 10-33 s GPU recovery stalls, every buffer an InnocentVictim and the culprit in no log):
+ * one line for the first 8 failed command buffers (then every 64th) with what tells a victim from a culprit. Reads only. */
+static void
+madeira_gpu_error_note(id<MTLCommandBuffer> cb, NSError *err) {
+  static unsigned total, victims;
+  static uint64_t first_ns;
+  unsigned n = __atomic_add_fetch(&total, 1, __ATOMIC_RELAXED);
+  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  if (n == 1)
+    first_ns = now;
+  @autoreleasepool {
+    NSString *text = [err localizedDescription];
+    NSError *under = [[err userInfo] objectForKey:NSUnderlyingErrorKey];
+    int victim = [text rangeOfString:@"InnocentVictim"].location != NSNotFound;
+    unsigned v = victim ? __atomic_add_fetch(&victims, 1, __ATOMIC_RELAXED) : __atomic_load_n(&victims, __ATOMIC_RELAXED);
+    if (n > 8 && (n & 63) != 0)
+      return;
+    NSProcessInfoThermalState th = [[NSProcessInfo processInfo] thermalState];
+    const char *ths = th == NSProcessInfoThermalStateNominal ? "nominal" : th == NSProcessInfoThermalStateFair ? "fair"
+                      : th == NSProcessInfoThermalStateSerious ? "serious" : "critical";
+    NSString *label = [cb label];
+    fprintf(stderr, "[gpu-error] madeira-bcd #%u (%s): code=%ld domain=%s underlying=%ld label=%s gpu=[%.3f,%.3f] kernel=[%.3f,%.3f] "
+            "thermal=%s low-power=%d errors=%u victims=%u since-first=%.1fs\n",
+            n, victim ? "victim" : "other", (long)[err code], [[err domain] UTF8String] ? [[err domain] UTF8String] : "?",
+            under ? (long)[under code] : -1L, label && [label length] ? [label UTF8String] : "(none)",
+            [cb GPUStartTime], [cb GPUEndTime], [cb kernelStartTime], [cb kernelEndTime], ths,
+            (int)[[NSProcessInfo processInfo] isLowPowerModeEnabled], n, v, (double)(now - first_ns) / 1e9);
+  }
+}
+
 static NTSTATUS
 _MTLCommandBuffer_error(void *obj) {
   struct unixcall_generic_obj_obj_ret *params = obj;
-  params->ret = (obj_handle_t)[(id<MTLCommandBuffer>)params->handle error];
+  NSError *err = [(id<MTLCommandBuffer>)params->handle error];
+  params->ret = (obj_handle_t)err;
+  if (err)
+    madeira_gpu_error_note((id<MTLCommandBuffer>)params->handle, err);
   return STATUS_SUCCESS;
 }
 
