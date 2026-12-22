@@ -6,6 +6,7 @@ and should be not used as a compilation unit
 since it is for internal use only
 (and I don't want to deal with several thousands line of code)
 */
+#include <atomic>
 #include "Metal.hpp"
 #include "config/config.hpp"   /* ml869 */
 #include <deque>   /* ml1256 */
@@ -1336,8 +1337,19 @@ public:
 
     if (auto dst_bind = reinterpret_cast<D3D11ResourceCommon *>(pDstBuffer)) {
       if (auto uav = static_cast<D3D11UnorderedAccessView *>(pSrcView)) {
+        /* madeira-bcd: CopyStructureCount without a buffer (round 620, F1 2020: 4W6WMV, G1WB9T). The encoder lambda
+         * dereferenced an empty destination or counter on the encode thread and the process died; skip such a call. */
+        auto dst_rc = dst_bind->buffer();
+        auto counter_rc = uav->counter();
+        if (!dst_rc || !counter_rc) {
+          static std::atomic<unsigned> skipped{0};
+          unsigned n = ++skipped;
+          if (n <= 8 || !(n & (n - 1)))
+            ERR("[copy-structure-count] skipped #", n, ": ", !dst_rc ? "the destination has no Metal buffer" : "the view has no counter");
+          return;
+        }
         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
-        EmitOP([=, dst = dst_bind->buffer(), counter = uav->counter()](ArgumentEncodingContext &enc) {
+        EmitOP([=, dst = std::move(dst_rc), counter = std::move(counter_rc)](ArgumentEncodingContext &enc) {
           auto [dst_buffer, dst_offset] = enc.access(dst, DstAlignedByteOffset, 4, DXMT_ENCODER_RESOURCE_ACESS_WRITE);
           auto [counter_buffer, counter_offset] = enc.access(counter, 0, 4, DXMT_ENCODER_RESOURCE_ACESS_READ);
           auto &cmd = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
