@@ -1078,7 +1078,14 @@ handle_signature_gs(
     }
     case microsoft::D3D10_SB_OPERAND_TYPE_INPUT_PRIMITIVEID:
       break;
+    /* madeira-bcd: geometry shader instance id -- dcl_input vGSInstanceID of a [instance(N)] geometry shader. The converter
+     * already reads it (InputAttribute::GSInstanceId <- resource_map.gs_instance_id, the threadgroup position's second
+     * component) and sizes the mesh grid by dcl_gsinstances; like the hull shader's fork/join instance ids, the
+     * declaration needs nothing else. ROBOBEAT aborted here. */
+    case microsoft::D3D11_SB_OPERAND_TYPE_INPUT_GS_INSTANCE_ID:
+      break;
     default:
+      fprintf(stderr, "[gs-input] madeira-bcd: geometry shader input register type %u is not handled\n", (unsigned)RegType);
       assert(0 && "unhandled geometry shader input");
       break;
     }
