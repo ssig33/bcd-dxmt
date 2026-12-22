@@ -4536,6 +4536,11 @@ static _Atomic uint64_t g_madeira_present_count = 0;
 
 static inline void madeira_log_present_cadence(const char *path, double after) {
   uint64_t n = atomic_fetch_add_explicit(&g_madeira_present_count, 1, memory_order_relaxed) + 1;
+  {   /* madeira-bcd frame ring (tools/patch-winemetal-frame-ring.py): when this Present happened, for the HUD and the session summary */
+    extern void bcd_frame_ring_push(void) __attribute__((weak_import));
+    if (bcd_frame_ring_push)
+      bcd_frame_ring_push();
+  }
   /* iOS-Madeira quiet mode: counter always ticks (FPS overlay reads it);
    * only the log line is suppressed. At RAW rates this line fires 100+
    * times/s — real I/O + heat. */
