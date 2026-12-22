@@ -2621,6 +2621,22 @@ static uint32_t wmt_blit_cmd_size(unsigned type) {
     }
 }
 
+/* madeira-bcd: probe safe read (tools/patch-winemetal-probe-safe-read.py) */
+#include <mach/mach.h>
+#include <math.h>
+static int madeira_probe_read(void *out, const void *src, size_t n) {
+  vm_size_t got = 0;
+  kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)src, (vm_size_t)n,
+                                       (vm_address_t)out, &got);
+  if (kr == KERN_SUCCESS && got == n) return 1;
+  static unsigned told;
+  if (told++ < 8)
+    fprintf(stderr, "[rb-probe] madeira-bcd readback value unreadable (kr=%d): the game freed that memory; "
+                    "not read\n", (int)kr);
+  float *f = out;
+  for (size_t i = 0; i < n / sizeof(float); i++) f[i] = NAN;
+  return 0;
+}
 /* madeira-bcd: luminance probe (tools/patch-winemetal-lum-probe.py) */
 #include <pthread.h>
 #include <time.h>
@@ -2653,7 +2669,7 @@ static void madeira_lum_note_copy(id<MTLTexture> src, id<MTLBuffer> dst, uint64_
     n++;
     if (base && prev_off + 16 <= [prev_buf length] && (dt >= 0.5 || n <= 4)) {
       float v[4];
-      memcpy(v, base + prev_off, sizeof v);
+      madeira_probe_read(v, base + prev_off, sizeof v);
       unsigned comps = prev_pf == MTLPixelFormatR32Float ? 1 : prev_pf == MTLPixelFormatRG32Float ? 2 : 4;
       fprintf(stderr, "[lum-readback] madeira-bcd #%u fmt %lu level %u %ux%u -> %g %g %g %g (%u comps)\n",
               n, (unsigned long)prev_pf, prev_level, prev_w, prev_h, v[0], v[1], v[2], v[3], comps);
@@ -2719,7 +2735,7 @@ static void madeira_rb_tex(id<MTLTexture> src, unsigned level, unsigned w, unsig
       const uint8_t *base = (const uint8_t *)[prev contents];
       if (base && prev_off + 16 <= [prev length] && madeira_rb_due(&last)) {
         float f[4]; uint32_t u[4];
-        memcpy(f, base + prev_off, 16); memcpy(u, base + prev_off, 16);
+        madeira_probe_read(f, base + prev_off, 16); memcpy(u, f, 16);
         fprintf(stderr, "[rb-tex] madeira-bcd value fmt %lu %ux%u L%u -> %g %g %g %g | %08x %08x %08x %08x\n",
                 prev_key.fmt, prev_key.w, prev_key.h, prev_key.level, f[0], f[1], f[2], f[3], u[0], u[1], u[2], u[3]);
       }
@@ -2748,7 +2764,7 @@ static void madeira_rb_buf(id<MTLBuffer> dst, uint64_t offset, uint64_t length) 
     const uint8_t *base = (const uint8_t *)[prev contents];
     if (base && prev_off + 32 <= [prev length] && madeira_rb_due(&last)) {
       float f[8];
-      memcpy(f, base + prev_off, 32);
+      madeira_probe_read(f, base + prev_off, 32);
       fprintf(stderr, "[rb-buf] madeira-bcd value %llu bytes -> %g %g %g %g %g %g %g %g\n",
               (unsigned long long)prev_len, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
     }
