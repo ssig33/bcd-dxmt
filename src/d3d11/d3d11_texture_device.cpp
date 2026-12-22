@@ -93,6 +93,67 @@ LocalShareOpen(MTLD3D11Device *pDevice, uintptr_t handle, REFIID riid, void **pp
   return share.open(share.texture, pDevice, riid, ppTexture);
 }
 
+/* madeira-bcd: SRV GetDesc resolves MipLevels / ArraySize = -1 (Dark Souls III, builds 565-622: it sized an array with the
+ * 0xFFFFFFFF GetDesc returned). env.MADEIRA_SRV_GETDESC_RESOLVE = 1 (or d3d11.srvGetDescResolve=1); off by default. */
+namespace {
+
+bool MadeiraSrvResolveOn() {
+  static const bool on = [] {
+    const std::string env_v = env::getEnvVar("MADEIRA_SRV_GETDESC_RESOLVE");
+    if (!env_v.empty())
+      return env_v != "0";
+    return Config::getInstance().getOption<int>("d3d11.srvGetDescResolve", 0) > 0;
+  }();
+  return on;
+}
+
+template <typename SrvDesc>
+void MadeiraResolveSrvCounts(SrvDesc &d, uint32_t mips, uint32_t slices) {
+  static std::atomic<unsigned> resolved_n{0};
+  auto fix = [&](UINT &count, UINT first, uint32_t total) {
+    if (~count != 0)
+      return;
+    UINT real = total > first ? total - first : 1;
+    unsigned n = ++resolved_n;
+    if (n <= 8 || !(n & (n - 1)))
+      ERR("[srv-getdesc] madeira-bcd #", n, " view dimension ", (unsigned)d.ViewDimension, ": count 0xffffffff -> ", real,
+          " (first ", first, ", resource total ", total, ")");
+    count = real;
+  };
+  switch (d.ViewDimension) {
+  case D3D11_SRV_DIMENSION_TEXTURE1D:
+    fix(d.Texture1D.MipLevels, d.Texture1D.MostDetailedMip, mips);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURE1DARRAY:
+    fix(d.Texture1DArray.MipLevels, d.Texture1DArray.MostDetailedMip, mips);
+    fix(d.Texture1DArray.ArraySize, d.Texture1DArray.FirstArraySlice, slices);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURE2D:
+    fix(d.Texture2D.MipLevels, d.Texture2D.MostDetailedMip, mips);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURE2DARRAY:
+    fix(d.Texture2DArray.MipLevels, d.Texture2DArray.MostDetailedMip, mips);
+    fix(d.Texture2DArray.ArraySize, d.Texture2DArray.FirstArraySlice, slices);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY:
+    fix(d.Texture2DMSArray.ArraySize, d.Texture2DMSArray.FirstArraySlice, slices);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURE3D:
+    fix(d.Texture3D.MipLevels, d.Texture3D.MostDetailedMip, mips);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURECUBE:
+    fix(d.TextureCube.MipLevels, d.TextureCube.MostDetailedMip, mips);
+    break;
+  case D3D11_SRV_DIMENSION_TEXTURECUBEARRAY:
+    fix(d.TextureCubeArray.MipLevels, d.TextureCubeArray.MostDetailedMip, mips);
+    break;
+  default:
+    break;
+  }
+}
+
+} // namespace
+
 #pragma region DeviceTexture
 
 template <typename tag_texture>
@@ -439,6 +500,8 @@ public:
       return S_FALSE;
     }
     TextureViewKey key = underlying_texture_->createView(descriptor);
+    if (MadeiraSrvResolveOn())   /* madeira-bcd: SRV GetDesc resolves MipLevels / ArraySize = -1 */
+      MadeiraResolveSrvCounts(finalDesc, this->desc.MipLevels, arraySize);
     *ppView = ref(new TextureSRV(key, &finalDesc, this, this->m_parent));
     return S_OK;
   };
