@@ -304,8 +304,12 @@ _CacheWriter_set(void *obj) {
 
 #ifndef DXMT_NO_PRIVATE_API
 
-extern void MTLSetShaderCachePath(NSString* path);
-extern NSString* MTLGetShaderCachePath();
+/* madeira-bcd: weak shader-cache SPI (tools/patch-winemetal-cache-spi-weak.py).
+ * Metal exports these but no header declares them. Weak, a system without them
+ * still starts the app, and the cache path is reported as not set; where they
+ * exist, the calls below are the same. */
+extern void MTLSetShaderCachePath(NSString* path) __attribute__((weak_import));
+extern NSString* MTLGetShaderCachePath() __attribute__((weak_import));
 
 int
 _WMTSetMetalShaderCachePath(void *obj) {
@@ -321,6 +325,11 @@ _WMTSetMetalShaderCachePath(void *obj) {
     return 0;
   }
 #endif
+  if (!MTLSetShaderCachePath || !MTLGetShaderCachePath) {   /* madeira-bcd: weak SPI absent on this system */
+    params->ret_success = 0;
+    [path release];
+    return 0;
+  }
   MTLSetShaderCachePath(resolved_path);
   params->ret_success = [MTLGetShaderCachePath() isEqualToString:resolved_path];
   [path release];
