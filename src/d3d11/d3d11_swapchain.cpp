@@ -997,11 +997,25 @@ public:
 
   HRESULT
   STDMETHODCALLTYPE
-  SetRotation(DXGI_MODE_ROTATION Rotation) final { IMPLEMENT_ME; };
+  SetRotation(DXGI_MODE_ROTATION Rotation) final {
+    /* madeira-bcd: d11-swapchain-rotation (night round 2026-11-11, Wesnoth CF2N9T): SDL2's Direct3D 11 renderer calls this after CreateSwapChain;
+     * IMPLEMENT_ME aborted the process. A desktop swap chain has the identity rotation only. */
+    const bool identity = Rotation == DXGI_MODE_ROTATION_UNSPECIFIED || Rotation == DXGI_MODE_ROTATION_IDENTITY;
+    static std::atomic<unsigned> madeira_rotation_calls{0};
+    if (++madeira_rotation_calls <= 4)
+      Logger::info(str::format("[swapchain-rotation] madeira-bcd: SetRotation(", (unsigned)Rotation, ") -> ", identity ? "S_OK" : "DXGI_ERROR_INVALID_CALL"));
+    return identity ? S_OK : DXGI_ERROR_INVALID_CALL;
+  };
 
   HRESULT
   STDMETHODCALLTYPE
-  GetRotation(DXGI_MODE_ROTATION *pRotation) final { IMPLEMENT_ME; };
+  GetRotation(DXGI_MODE_ROTATION *pRotation) final {
+    /* madeira-bcd: d11-swapchain-rotation: the identity rotation, as a desktop swap chain reports it */
+    if (!pRotation)
+      return E_INVALIDARG;
+    *pRotation = DXGI_MODE_ROTATION_IDENTITY;
+    return S_OK;
+  };
 
   HRESULT STDMETHODCALLTYPE SetSourceSize(UINT width, UINT height) override {
     IMPLEMENT_ME
