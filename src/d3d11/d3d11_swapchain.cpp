@@ -866,11 +866,11 @@ public:
             this, vsync_duration, meta = lsfg_state->metadata, scaler = (lsfg_gen_own_scaler_ ? this->metalfx_scaler_gen : this->metalfx_scaler), src = lsfg_frames[i], dst = lsfg_upscaled[i]
           ](ArgumentEncodingContext &ctx) mutable {
             ctx.upscale(src, dst, scaler);
-            ctx.present(dst, presenter, vsync_duration, meta);
+            ctx.present(dst, presenter, vsync_duration, meta, true);   /* madeira-bcd frames made: a generated frame */
           });
         } else {
           generated_chunk->emitcc([this, vsync_duration, meta = lsfg_state->metadata, src = lsfg_frames[i]](ArgumentEncodingContext &ctx) mutable {
-            ctx.present(src, presenter, vsync_duration, meta);
+            ctx.present(src, presenter, vsync_duration, meta, true);   /* madeira-bcd frames made: a generated frame */
           });
         }
         device_context_->Commit();

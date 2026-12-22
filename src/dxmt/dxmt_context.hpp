@@ -253,6 +253,7 @@ struct PresentData : EncoderData {
   Rc<Presenter> presenter;
   double after;
   DXMTPresentMetadata metadata;
+  bool madeira_made = false;   /* madeira-bcd frames made (tools/patch-dxmt-frames-made.py): a frame frame generation made, not the game's */
 };
 
 struct SpatialUpscaleData : EncoderData {
@@ -668,7 +669,8 @@ public:
     return (new (allocate_cpu_heap(sizeof(T), alignof(T))) T());
   };
 
-  void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
+  void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata,
+               bool madeira_made = false);   /* madeira-bcd frames made */
 
   void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, WMT::Reference<WMT::FXSpatialScaler> &scaler);
 

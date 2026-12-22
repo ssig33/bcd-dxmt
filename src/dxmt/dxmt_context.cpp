@@ -650,7 +650,8 @@ ArgumentEncodingContext::optimizeTextureForGPUAccess(const Rc<Texture> &texture,
 }
 
 void
-ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata) {
+ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata,
+                                 bool madeira_made) {
   assert(!encoder_current);
   auto encoder_info = allocate<PresentData>();
   encoder_info->type = EncoderType::Present;
@@ -659,6 +660,7 @@ ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter,
   encoder_info->presenter = presenter;
   encoder_info->after = after;
   encoder_info->metadata = metadata;
+  encoder_info->madeira_made = madeira_made;   /* madeira-bcd frames made */
 
   encoder_info->tex_read.add(texture->current()->depkey);
 
@@ -1208,6 +1210,18 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
        * discriminate. */
       (void)data->after;
       /* nil drawable = RAW-mode frame skip (mailbox) — nothing to present */
+      if (drawable && data->madeira_made) {
+        /* madeira-bcd frames made (tools/patch-dxmt-frames-made.py): this present is a frame frame generation made; winemetal counts it
+         * into the app's ring of frames made instead of the frame ring (MadeiraCtl op 31, on this thread, right before the present) */
+        struct madeira_ctl_args made_args = {};
+        made_args.op = 31;
+        MadeiraCtl(&made_args);
+        static bool made_said = false;
+        if (!made_said) {
+          made_said = true;
+          WARN("[frames-made] madeira-bcd: frames made by frame generation are counted apart from the game's (the HUD's \"+N\")");
+        }
+      }
       if (drawable)
         cmdbuf.presentDrawable(drawable);
       data->~PresentData();
