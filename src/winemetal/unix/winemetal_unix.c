@@ -600,6 +600,10 @@ static double madeira_gt_t0, madeira_gt_next_full, madeira_gt_next_small;
 static obj_handle_t madeira_gt_present_cb;
 static volatile int madeira_gt_tracing;
 static unsigned madeira_gt_frame, madeira_gt_lines;
+/* madeira-bcd gpu-stall-v1 (round 624, Just Cause 3; tools/patch-winemetal-gpu-stall.py): MADEIRA_GPU_TRACE=slow=<ms>,... starts the
+ * frame trace after 3 presents in a row more than <ms> apart instead of at a time. */
+static double madeira_gt_slow_ms, madeira_gt_last_present;
+static int madeira_gt_slow_run;
 
 static int madeira_gt_on(void) {
   if (madeira_gt_mode < 0) {
@@ -607,7 +611,10 @@ static int madeira_gt_on(void) {
     double t = 0, s = 2.0;
     int n = 3;
     if (e && *e) {
-      t = atof(e);
+      if (!strncmp(e, "slow=", 5))   /* madeira-bcd gpu-stall-v1: a slow frame starts the trace */
+        madeira_gt_slow_ms = atof(e + 5) > 0 ? atof(e + 5) : 0;
+      else
+        t = atof(e);
       const char *c = strchr(e, ',');
       if (c) {
         s = atof(c + 1);
@@ -621,8 +628,11 @@ static int madeira_gt_on(void) {
     madeira_gt_every = s;
     madeira_gt_full_left = n;
     madeira_gt_small_left = (int)(900.0 / s);
-    madeira_gt_mode = t > 0 ? 1 : 0;
-    if (madeira_gt_mode)
+    madeira_gt_mode = (t > 0 || madeira_gt_slow_ms > 0) ? 1 : 0;
+    if (madeira_gt_mode && madeira_gt_slow_ms > 0)
+      fprintf(stderr, "[gpu-trace] madeira-bcd on: frame traces after 3 presents in a row more than %.0f ms apart (%d, 60 s apart), "
+                      "value dumps every %.2f s from the first such trace (MADEIRA_GPU_TRACE=slow=...)\n", madeira_gt_slow_ms, n, s);
+    else if (madeira_gt_mode)
       fprintf(stderr, "[gpu-trace] madeira-bcd on: frame traces from %.0f s after the first frame (%d, 60 s apart), "
                       "value dumps every %.2f s (MADEIRA_GPU_TRACE)\n", t, n, s);
   }
@@ -1231,8 +1241,14 @@ static void madeira_gt_after_commit(obj_handle_t cb) {
   if (madeira_gt_t0 == 0) {
     madeira_gt_t0 = now;
     madeira_gt_next_full = now + madeira_gt_start;
-    madeira_gt_next_small = now + madeira_gt_start;
+    /* madeira-bcd gpu-stall-v1: in slow mode the value dumps begin with the first slow trace */
+    madeira_gt_next_small = madeira_gt_slow_ms > 0 ? HUGE_VAL : now + madeira_gt_start;
   }
+  /* madeira-bcd gpu-stall-v1: the present-to-present gap, and how many such gaps in a row were slow */
+  double madeira_gap_ms = madeira_gt_last_present > 0 ? (now - madeira_gt_last_present) * 1000.0 : 0;
+  madeira_gt_last_present = now;
+  if (madeira_gt_slow_ms > 0)
+    madeira_gt_slow_run = madeira_gap_ms > madeira_gt_slow_ms ? madeira_gt_slow_run + 1 : 0;
   madeira_gt_frame++;
   if (madeira_gt_tracing) {
     madeira_gt_tracing = 0;
@@ -1242,11 +1258,16 @@ static void madeira_gt_after_commit(obj_handle_t cb) {
     madeira_gt_dump((id<MTLCommandBuffer>)cb, 1);
     return;
   }
-  if (madeira_gt_full_left > 0 && now >= madeira_gt_next_full) {
+  if (madeira_gt_full_left > 0 && now >= madeira_gt_next_full && (madeira_gt_slow_ms <= 0 || madeira_gt_slow_run >= 3)) {
     madeira_gt_full_left--;
     madeira_gt_next_full = now + 60.0;
     madeira_gt_lines = 0;
-    fprintf(stderr, "[gpu-trace] F%u frame begin (t=%.1f s)\n", madeira_gt_frame, now - madeira_gt_t0);
+    if (madeira_gt_slow_ms > 0) {   /* madeira-bcd gpu-stall-v1 */
+      fprintf(stderr, "[gpu-trace] F%u frame begin (slow: %d presents in a row more than %.0f ms apart, the last %.0f ms; t=%.1f s)\n",
+              madeira_gt_frame, madeira_gt_slow_run, madeira_gt_slow_ms, madeira_gap_ms, now - madeira_gt_t0);
+      if (madeira_gt_next_small == HUGE_VAL) madeira_gt_next_small = now + madeira_gt_every;
+    } else
+      fprintf(stderr, "[gpu-trace] F%u frame begin (t=%.1f s)\n", madeira_gt_frame, now - madeira_gt_t0);
     madeira_gt_tracing = 1;
     return;
   }
@@ -1276,6 +1297,128 @@ static void madeira_gt_note_bufcopy(obj_handle_t src, uint64_t src_off, obj_hand
   pthread_mutex_unlock(&madeira_gt_lock);
 }
 
+/* madeira-bcd gpu-stall-v1 (round 624, agent D2 S15; tools/patch-winemetal-gpu-stall.py): MADEIRA_GPU_STALL_MS=<ms> names a command
+ * buffer still unfinished <ms> after its commit, once per stall, and on its completion how long it waited to be scheduled and how long
+ * the GPU ran it. Off (nothing tracked, no thread) unless the switch holds a number from 100 to 60000. */
+#define MADEIRA_GS_SLOTS 256
+static struct { unsigned long long seq; double commit_t, sched_t; int state; } madeira_gs_slot[MADEIRA_GS_SLOTS];
+static pthread_mutex_t madeira_gs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t madeira_gs_once = PTHREAD_ONCE_INIT;
+static double madeira_gs_limit;                               /* seconds; 0 = off */
+static unsigned long long madeira_gs_seq, madeira_gs_open;    /* open: the buffer named for the stall in progress */
+static unsigned madeira_gs_stalls, madeira_gs_untracked;
+
+static double madeira_gs_now(void) {
+  return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+}
+
+/* One look at the tracked buffers: the oldest unfinished one, named once when it passes the limit. */
+static void madeira_gs_scan(double now) {
+  int oldest = -1, inflight = 0, scheduled = 0;
+  pthread_mutex_lock(&madeira_gs_lock);
+  for (int i = 0; i < MADEIRA_GS_SLOTS; i++) {
+    if (!madeira_gs_slot[i].state) continue;
+    inflight++;
+    if (madeira_gs_slot[i].state == 2) scheduled++;
+    if (oldest < 0 || madeira_gs_slot[i].commit_t < madeira_gs_slot[oldest].commit_t) oldest = i;
+  }
+  if (oldest >= 0 && !madeira_gs_open && now - madeira_gs_slot[oldest].commit_t > madeira_gs_limit) {
+    madeira_gs_open = madeira_gs_slot[oldest].seq;
+    madeira_gs_stalls++;
+    if (madeira_gs_stalls <= 32 || !(madeira_gs_stalls % 100))
+      fprintf(stderr, "[gpu-stall] madeira-bcd #%u: command buffer %llu unfinished %.0f ms after its commit (%s); %d in flight, "
+                      "%d of them scheduled, %u not tracked\n", madeira_gs_stalls, madeira_gs_slot[oldest].seq,
+              (now - madeira_gs_slot[oldest].commit_t) * 1000.0,
+              madeira_gs_slot[oldest].state == 2 ? "scheduled: on the GPU or waiting for it" : "committed, not yet scheduled",
+              inflight, scheduled, madeira_gs_untracked);
+  }
+  pthread_mutex_unlock(&madeira_gs_lock);
+}
+
+static void *madeira_gs_watch(void *arg) {
+  (void)arg;
+  for (;;) {
+    struct timespec half = { 0, 500 * 1000 * 1000 };
+    nanosleep(&half, NULL);
+    madeira_gs_scan(madeira_gs_now());
+  }
+  return NULL;
+}
+
+static void madeira_gs_init(void) {
+  const char *e = getenv("MADEIRA_GPU_STALL_MS");
+  double ms = e && *e ? atof(e) : 0;
+  pthread_t thread;
+  pthread_attr_t attr;
+  if (ms < 100 || ms > 60000) return;
+  madeira_gs_limit = ms / 1000.0;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  if (pthread_create(&thread, &attr, madeira_gs_watch, NULL) != 0) madeira_gs_limit = 0;
+  pthread_attr_destroy(&attr);
+  if (madeira_gs_limit > 0)
+    fprintf(stderr, "[gpu-stall] madeira-bcd on: a command buffer unfinished %.0f ms after its commit is named once per stall "
+                    "(MADEIRA_GPU_STALL_MS)\n", ms);
+}
+
+static void madeira_gs_track(id<MTLCommandBuffer> cb) {
+  int slot = -1;
+  unsigned long long seq;
+  pthread_once(&madeira_gs_once, madeira_gs_init);
+  if (madeira_gs_limit <= 0 || !cb) return;
+  pthread_mutex_lock(&madeira_gs_lock);
+  for (int i = 0; i < MADEIRA_GS_SLOTS; i++)
+    if (!madeira_gs_slot[i].state) { slot = i; break; }
+  seq = ++madeira_gs_seq;
+  if (slot >= 0) {
+    madeira_gs_slot[slot].seq = seq;
+    madeira_gs_slot[slot].commit_t = madeira_gs_now();
+    madeira_gs_slot[slot].sched_t = 0;
+    madeira_gs_slot[slot].state = 1;
+  } else
+    madeira_gs_untracked++;
+  pthread_mutex_unlock(&madeira_gs_lock);
+  if (slot < 0) return;
+  [cb addScheduledHandler:^(id<MTLCommandBuffer> buffer) {
+    (void)buffer;
+    pthread_mutex_lock(&madeira_gs_lock);
+    if (madeira_gs_slot[slot].seq == seq && madeira_gs_slot[slot].state == 1) {
+      madeira_gs_slot[slot].state = 2;
+      madeira_gs_slot[slot].sched_t = madeira_gs_now();
+    }
+    pthread_mutex_unlock(&madeira_gs_lock);
+  }];
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
+    double now = madeira_gs_now(), commit_t = 0, sched_t = 0;
+    int named = 0;
+    pthread_mutex_lock(&madeira_gs_lock);
+    if (madeira_gs_slot[slot].seq == seq && madeira_gs_slot[slot].state) {
+      commit_t = madeira_gs_slot[slot].commit_t;
+      sched_t = madeira_gs_slot[slot].sched_t;
+      madeira_gs_slot[slot].state = 0;
+      if (madeira_gs_open == seq) {
+        madeira_gs_open = 0;
+        named = 1;
+      }
+    }
+    pthread_mutex_unlock(&madeira_gs_lock);
+    if (named) {
+      double gpu = buffer.GPUEndTime - buffer.GPUStartTime;
+      char sched_txt[64], gpu_txt[64];
+      if (sched_t > 0)
+        snprintf(sched_txt, sizeof sched_txt, "%.0f ms until it was scheduled", (sched_t - commit_t) * 1000.0);
+      else
+        snprintf(sched_txt, sizeof sched_txt, "no scheduled time");
+      if (buffer.GPUStartTime > 0 && gpu > 0)
+        snprintf(gpu_txt, sizeof gpu_txt, "the GPU ran it %.0f ms", gpu * 1000.0);
+      else
+        snprintf(gpu_txt, sizeof gpu_txt, "no GPU time");
+      fprintf(stderr, "[gpu-stall] madeira-bcd command buffer %llu done %.0f ms after its commit: %s, %s (status %ld%s)\n", seq,
+              (now - commit_t) * 1000.0, sched_txt, gpu_txt, (long)buffer.status, buffer.error ? ", an error" : "");
+    }
+  }];
+}
+
 static NTSTATUS
 _MTLCommandBuffer_commit(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
@@ -1302,6 +1445,7 @@ _MTLCommandBuffer_commit(void *obj) {
   }
   if (atomic_load_explicit(&g_madeira_gpu_meter, memory_order_relaxed))
     madeira_gpu_meter_attach((id<MTLCommandBuffer>)params->handle);
+  madeira_gs_track((id<MTLCommandBuffer>)params->handle);   /* madeira-bcd: gpu stall watch (gpu-stall-v1) */
   [(id<MTLCommandBuffer>)params->handle commit];
   madeira_gt_after_commit(params->handle);   /* madeira-bcd: gpu trace */
   return STATUS_SUCCESS;
