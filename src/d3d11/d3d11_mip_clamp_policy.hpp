@@ -44,6 +44,42 @@ inline bool AutoSizeEligible(uint32_t width, uint32_t height) {
   return width >= kAutoMinDimension || height >= kAutoMinDimension;
 }
 
+/* madeira-bcd [bc-half] (round 677, G3 S1): level 2 of d3d11.mipClampAuto / MADEIRA_MIP_CLAMP_AUTO ("2"; any other value that is
+ * not off is level 1, as before). Level 2 lets the auto clamp consider textures from 256 px on a side, and creates a single-level
+ * BC texture at half its width and height (the Metal texture only; the D3D descriptor stays logical) under the same pressure. */
+constexpr uint32_t kAutoMinDimensionLevel2 = 256;
+constexpr uint64_t kHalfMinTexels = 256u * 256u;
+
+inline uint32_t AutoLevel(const char *v) {
+  if (!v)
+    return 1;
+  while (*v == ' ' || *v == '\t')
+    v++;
+  if (*v != '2')
+    return 1;
+  v++;
+  while (*v == ' ' || *v == '\t')
+    v++;
+  return *v ? 1 : 2;
+}
+
+inline bool AutoSizeEligibleAtLevel(uint32_t width, uint32_t height, uint32_t level) {
+  const uint32_t min_dim = level >= 2 ? kAutoMinDimensionLevel2 : kAutoMinDimension;
+  return width >= min_dim || height >= min_dim;
+}
+
+/* One level, one slice, both sides whole 4x4 blocks (bc_decode_image_half halves a block into 2x2 texels) and at least
+ * 65,536 texels: a smaller texture is not worth the blur. */
+inline bool SingleLevelHalfEligible(uint32_t width, uint32_t height, uint32_t mip_levels, uint32_t array_size) {
+  return mip_levels == 1 && array_size == 1 && width >= 8 && height >= 8 && !(width & 3u) && !(height & 3u) &&
+         (uint64_t)width * height >= kHalfMinTexels;
+}
+
+/* BC1, BC2, BC3 and BC7 (typeless, UNORM, sRGB): DXGI 70-78 and 97-99, the formats that decode to RGBA8. */
+inline bool HalfFormat(uint32_t dxgi_format) {
+  return (dxgi_format >= 70 && dxgi_format <= 78) || (dxgi_format >= 97 && dxgi_format <= 99);
+}
+
 /* Must the headroom be re-read before deciding auto candidate number `n`
  * (1-based)? Always on the first one, every kRequeryInterval-th one, and on
  * every one while the last reading was already within 2x the threshold -- the

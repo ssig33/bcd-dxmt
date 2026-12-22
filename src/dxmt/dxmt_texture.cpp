@@ -255,6 +255,7 @@ Texture::shareTo(WMT::Device device) {
     return nullptr;
   Rc<Texture> texture = new Texture(info_, device);
   texture->mip_bias_ = mip_bias_;
+  texture->scale_shift_ = scale_shift_;   /* madeira-bcd [bc-half] */
   WMTTextureInfo info = info_;
   info.gpu_resource_id = source->gpuResourceID;
   info.mach_port = 0;

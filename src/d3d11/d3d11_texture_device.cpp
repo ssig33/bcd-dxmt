@@ -649,6 +649,7 @@ static inline bool IsBCFormatForClamp(uint32_t f) {
 struct MipClampAutoConfig {
   bool enabled;
   uint32_t threshold_mb;
+  uint32_t level = 0;   /* madeira-bcd [bc-half]: 1, or 2 for the value "2"; 0 when off */
 };
 
 static const MipClampAutoConfig &
@@ -664,6 +665,12 @@ GetMipClampAutoConfig() {
     else
       c.enabled = kMadeira32BitModule;
     c.threshold_mb = (uint32_t)std::max(0, Config::getInstance().getOption<int>("d3d11.mipClampAutoMB", 1536));
+    /* madeira-bcd [bc-half] */
+    c.level = !c.enabled ? 0 : std::max(opt.empty() ? 1u : mip_clamp::AutoLevel(opt.c_str()),
+                                        env_v.empty() ? 1u : mip_clamp::AutoLevel(env_v.c_str()));
+    if (c.level >= 2)
+      ERR("[bc-half] madeira-bcd level 2: the auto clamp from ", mip_clamp::kAutoMinDimensionLevel2,
+          " px, and single-level BC textures at half size on a GPU without BC, within ", c.threshold_mb, " MB of the limit");
     if (c.enabled)
       ERR("[mip-clamp] ml2000 auto on threshold=", c.threshold_mb,
           " MB (d3d11.mipClampAuto=0 or MADEIRA_MIP_CLAMP_AUTO=0 disables; d3d11.mipClampAutoMB sets the threshold)");
@@ -695,7 +702,7 @@ static std::atomic<bool> g_auto_pressure_logged{false};
 static uint32_t
 MipClampAutoBias(uint32_t width, uint32_t height, uint32_t mip_levels) {
   const MipClampAutoConfig &cfg = GetMipClampAutoConfig();
-  if (!cfg.enabled || !cfg.threshold_mb || !mip_clamp::AutoSizeEligible(width, height))
+  if (!cfg.enabled || !cfg.threshold_mb || !mip_clamp::AutoSizeEligibleAtLevel(width, height, cfg.level))   /* madeira-bcd [bc-half] */
     return 0;
   const uint32_t bias = mip_clamp::ClampBias(1, width, height, mip_levels, true);
   if (!bias)
@@ -731,6 +738,30 @@ MipClampAutoBias(uint32_t width, uint32_t height, uint32_t mip_levels) {
   return bias;
 }
 
+/* madeira-bcd [bc-half] (round 677, G3 S1): the pressure test of MipClampAutoBias for a single-level BC texture at level 2 (the
+ * same counters and headroom reading, so both decide from one measurement). */
+static std::atomic<uint64_t> g_half_count{0};
+
+static bool
+BcHalfUnderPressure(int64_t *headroom_out) {
+  const MipClampAutoConfig &cfg = GetMipClampAutoConfig();
+  if (cfg.level < 2 || !cfg.threshold_mb)
+    return false;
+  const uint64_t n = g_auto_candidates.fetch_add(1, std::memory_order_relaxed) + 1;
+  int64_t headroom = g_auto_headroom_mb.load(std::memory_order_relaxed);
+  if (mip_clamp::ShouldRequery(n, headroom, cfg.threshold_mb)) {
+    int64_t foot = 0;
+    const int64_t fresh = QueryHeadroomMB(&foot);
+    if (fresh == mip_clamp::kHeadroomUnavailable && headroom == mip_clamp::kHeadroomUnknown)
+      ERR("[bc-half] madeira-bcd: memory headroom unavailable here; single-level BC textures stay full size");
+    headroom = fresh;
+    g_auto_headroom_mb.store(headroom, std::memory_order_relaxed);
+    g_auto_footprint_mb.store(foot, std::memory_order_relaxed);
+  }
+  *headroom_out = headroom;
+  return mip_clamp::UnderPressure(headroom, cfg.threshold_mb);
+}
+
 template <typename tag>
 HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
                                     const typename tag::DESC1 *pDesc,
@@ -755,6 +786,7 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
    * Eligibility and the clamp amount are computed from the normalised LOGICAL
    * descriptor; only `info` and the upload loop see reduced numbers. */
   uint32_t mip_bias = 0;
+  uint32_t scale_shift = 0;   /* madeira-bcd [bc-half]: 1 = the Metal texture is half the logical width and height */
   typename tag::DESC1 physDesc = finalDesc;
   if constexpr (std::is_same_v<typename tag::DESC1, D3D11_TEXTURE2D_DESC1>) {
     static int cached_clamp = -1;
@@ -795,6 +827,31 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
        * per-slice initial-data remap below and TranslateSubresource). */
       mip_bias = MipClampAutoBias(finalDesc.Width, finalDesc.Height, finalDesc.MipLevels);
     }
+    /* madeira-bcd [bc-half] (round 677, G3 S1: Shroom and Gloom's single-level BC7 sprites, which no clamp could shrink): level 2
+     * only, a texture whose whole content arrives here and is never written again (initial data, shader resource only, no CPU
+     * access, no misc flag), on a GPU that decodes BC on the CPU, while the process is within the threshold of its limit. Only
+     * `info` shrinks: the descriptor the game reads stays logical, initWithData decodes the full-size blocks to half size, and
+     * the context drops a copy or update that touches the texture. */
+    if (!mip_bias && pInitialData && GetMipClampAutoConfig().level >= 2 && !finalDesc.MiscFlags &&
+        mip_clamp::HalfFormat((uint32_t)finalDesc.Format) &&
+        (finalDesc.Usage == D3D11_USAGE_DEFAULT || finalDesc.Usage == D3D11_USAGE_IMMUTABLE) &&
+        finalDesc.BindFlags == D3D11_BIND_SHADER_RESOURCE && !finalDesc.CPUAccessFlags &&
+        finalDesc.SampleDesc.Count <= 1 &&
+        mip_clamp::SingleLevelHalfEligible(finalDesc.Width, finalDesc.Height, finalDesc.MipLevels, finalDesc.ArraySize) &&
+        !pDevice->GetMTLDevice().supportsBCTextureCompression()) {
+      int64_t headroom = 0;
+      if (BcHalfUnderPressure(&headroom)) {
+        scale_shift = 1;
+        physDesc.Width  = finalDesc.Width >> 1;
+        physDesc.Height = finalDesc.Height >> 1;
+        info.width      = physDesc.Width;
+        info.height     = physDesc.Height;
+        const uint64_t n = g_half_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (mip_clamp::ShouldLogClamp(n))
+          ERR("[bc-half] madeira-bcd #", n, " single-level ", finalDesc.Width, "x", finalDesc.Height, " format=",
+              (uint32_t)finalDesc.Format, " -> physical ", physDesc.Width, "x", physDesc.Height, " headroom=", headroom, " MB");
+      }
+    }
     if (mip_bias) {
       physDesc.Width     = std::max(1u, finalDesc.Width  >> mip_bias);
       physDesc.Height    = std::max(1u, finalDesc.Height >> mip_bias);
@@ -810,6 +867,7 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
   /* ml745: the immediate context resolves streamed uploads through the dxmt
    * Texture, not the D3D wrapper, so the bias must be visible there too. */
   texture->setMipBias(mip_bias);
+  texture->setScaleShift(scale_shift);   /* madeira-bcd [bc-half] */
 
   auto &initializer = pDevice->GetDXMTDevice().queue().initializer;
 

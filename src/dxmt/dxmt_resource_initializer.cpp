@@ -567,7 +567,11 @@ ResourceInitializer::initWithData(
     const size_t out_bytes = (size_t)width_sub * height_sub * out_texel;
     decoded.reset(new (std::nothrow) uint8_t[out_bytes]);
     if (decoded) {
-      bc_decode_image((const uint8_t *)data, row_pitch, decoded.get(), width_sub, height_sub, bc_kind);
+      /* madeira-bcd [bc-half]: the caller's data is the LOGICAL level, twice the physical width and height. */
+      if (texture->scaleShift() == 1 && level == 0)
+        bc_decode_image_half((const uint8_t *)data, row_pitch, decoded.get(), width_sub * 2, height_sub * 2, bc_kind);
+      else
+        bc_decode_image((const uint8_t *)data, row_pitch, decoded.get(), width_sub, height_sub, bc_kind);
       data = decoded.get();
       block_size = 1u;                 /* decoded output is not block-compressed */
       texel_size = out_texel;
@@ -588,6 +592,12 @@ ResourceInitializer::initWithData(
     }
   }
 
+  /* madeira-bcd [bc-half]: a half-size texture takes only the half-size decode above; anything else (no decode, out of memory)
+   * would be logical-size data for a smaller texture. */
+  if (texture->scaleShift() && (!decoded || data != (const void *)decoded.get())) {
+    ERR("[bc-half] madeira-bcd: upload of a half-size texture skipped (level ", level, ", no half-size decode)");
+    return 0;
+  }
   size_t bytes_per_row_needed = texel_size * align(width_sub, block_size) / block_size;
   size_t bytes_per_row_increment = is_1d_tex ? bytes_per_row_needed : row_pitch;
   size_t bytes_per_row_valid = is_1d_tex ? bytes_per_row_needed : std::min(row_pitch, bytes_per_row_needed);

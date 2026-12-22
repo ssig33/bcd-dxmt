@@ -187,6 +187,11 @@ public:
    * correct. */
   uint32_t mipBias() const { return mip_bias_; }
   void setMipBias(uint32_t bias) { mip_bias_ = bias; }
+  /* madeira-bcd [bc-half] (round 677): 1 when the Metal texture is half the logical width and height (level 2 of
+   * d3d11.mipClampAuto, a single-level BC texture created with its data). initWithData decodes the logical blocks to half size;
+   * the context drops copies and updates that touch such a texture. */
+  uint32_t scaleShift() const { return scale_shift_; }
+  void setScaleShift(uint32_t shift) { scale_shift_ = shift; }
   /* ml1252: PHYSICAL levels a mipClampBC copy could not fill (its source level
    * was clamped away). Bit n = level n, any slice. Sampling skips a lost level
    * at the top (see TextureMetadata's caller) and UpdateTexture refills it from
@@ -312,6 +317,7 @@ private:
 
   WMTTextureInfo info_;
   uint32_t mip_bias_ = 0;          /* ml745, see mipBias() */
+  uint32_t scale_shift_ = 0;       /* madeira-bcd [bc-half], see scaleShift() */
   std::atomic<uint32_t> lost_levels_{0}; /* ml1252, see lostLevels() */
   std::atomic<uint32_t> level_gen_[16] = {}; /* ml1256, see levelGen() */
   unsigned bytes_per_image_ = 0;

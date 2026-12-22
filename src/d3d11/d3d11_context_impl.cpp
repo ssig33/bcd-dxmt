@@ -630,6 +630,15 @@ inline std::atomic<uint32_t> g_bc_clamp_dropped{0};
  * into a physically-RGBA8 texture (the ml743 defect, in the copy path). */
 inline std::atomic<uint32_t> g_cp_xlated{0};      /* index shifted, executed   */
 inline std::atomic<uint32_t> g_cp_dropped{0};     /* logical mip below a bias  */
+/* madeira-bcd [bc-half] (round 677): a copy or update that touches a half-size texture (Texture::scaleShift) is dropped: its
+ * extents are logical, the texture is not. Only textures created with their data and never written again are halved. */
+inline std::atomic<uint32_t> g_half_dropped{0};
+inline void
+BcHalfDropped(const char *op) {
+  const uint32_t n = g_half_dropped.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8 || (n % 64) == 0)
+    ERR("[bc-half] madeira-bcd: ", op, " on a half-size texture dropped (#", n, ")");
+}
 inline std::atomic<uint32_t> g_cp_lost{0};        /* ml1247: src clamped away, dst level left empty */
 inline std::atomic<uint32_t> g_cp_refilled{0};    /* ml1252: lost levels rebuilt from the level above */
 inline std::atomic<uint32_t> g_cp_tex_tex{0};
@@ -3980,6 +3989,15 @@ public:
     if (cmd.Invalid)
       return;
 
+    {   /* madeira-bcd [bc-half] */
+      auto half_src = GetTexture(cmd.pSrc);
+      auto half_dst = GetTexture(cmd.pDst);
+      if ((half_src && half_src->scaleShift()) || (half_dst && half_dst->scaleShift())) {
+        BcHalfDropped("copy");
+        return;
+      }
+    }
+
     /* ml746: TRANSLATE MIP INDICES THROUGH EACH TEXTURE'S OWN CLAMP.
      *
      * TextureCopyCommand derives MipLevel from the LOGICAL descriptor, which a
@@ -4506,6 +4524,10 @@ public:
       DrainRefills();   /* ml1256 */
 
     if (auto dst = GetTexture(cmd.pDst)) {
+      if (dst->scaleShift()) {   /* madeira-bcd [bc-half]: logical-size data for a half-size texture */
+        BcHalfDropped("update");
+        return;
+      }
       /* ml745: TRANSLATE THE MIP INDEX THROUGH THE CLAMP.
        *
        * When a BC texture is clamped, the D3D-visible descriptor keeps its full
@@ -4700,6 +4722,10 @@ public:
     std::lock_guard<mutex_t> lock(mutex);
 
     if (auto dst = GetTexture(cmd.pDst)) {
+      if (dst->scaleShift()) {   /* madeira-bcd [bc-half]: logical-size data for a half-size texture */
+        BcHalfDropped("update");
+        return;
+      }
       /* ml745: TRANSLATE THE MIP INDEX THROUGH THE CLAMP.
        *
        * When a BC texture is clamped, the D3D-visible descriptor keeps its full
