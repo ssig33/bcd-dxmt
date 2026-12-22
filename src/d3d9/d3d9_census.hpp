@@ -147,6 +147,20 @@ void frame(unsigned code);
 void shaderConstF(unsigned vec4_count);
 void lockBytes(unsigned size_bytes); /* 0 means "to the end of the buffer" */
 
+/* madeira-bcd: DXMT_D9_IB_RANGE (round 624). What the dynamic buffer refreshes cost, on a "buffer refresh per frame" line of the
+ * summary: a vertex buffer's whole mirror, an index buffer's whole mirror, an index buffer's range (the default; not with =0) into the
+ * current generation or after a rename, and a range draw whose bytes were already stored. Relaxed counters: a refresh is a copy,
+ * one add beside it is not measurable. */
+enum : unsigned {
+  kRefreshVbWhole = 0,
+  kRefreshIbWhole = 1,
+  kRefreshIbRange = 2,
+  kRefreshIbRangeRenamed = 3,
+  kRefreshIbRangeSkip = 4,
+  kRefreshKinds = 5
+};
+void bufferRefresh(unsigned kind, uint64_t bytes);
+
 /* MADEIRA: the query-poll instrument, reported on its own [d3d9-query] line
  * beside the census summary (same window, same frame clock).
  *

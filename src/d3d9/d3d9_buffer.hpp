@@ -7,6 +7,7 @@
 #include "com/com_private_data.hpp"
 #include "d3d9.h"
 #include "d3d9_buffer_map.hpp"
+#include "d3d9_ib_range.hpp"
 #include "dxmt_buffer.hpp"
 #include "dxmt_dynamic.hpp"
 
@@ -211,6 +212,13 @@ public:
     return m_dirty;
   }
   void refreshWholeMirror();
+  // madeira-bcd: DXMT_D9_IB_RANGE (d3d9_ib_range.hpp). refreshRange: an indexed draw that reads [lo, hi) of this buffer; noteWholeRead:
+  // a draw that read it without saying where. Called only while the range refresh is on (the default; DXMT_D9_IB_RANGE=0 is off).
+  void refreshRange(uint32_t lo, uint32_t hi);
+  void
+  noteWholeRead() {
+    m_range.onWholeRead(m_size);
+  }
   // Host-mapped pointer to the current index data: the allocation draws read
   // when the buffer is direct-mapped, else the host mirror, which is then
   // authoritative. The index fan-remap path in d3d9_device.cpp reads the
@@ -249,6 +257,9 @@ private:
   bool m_writeLocked = false;
   // See MTLD3D9VertexBuffer::m_direct.
   bool m_direct = false;
+  // madeira-bcd: DXMT_D9_IB_RANGE. Which bytes of the current generation draws read and which hold the mirror (d3d9_ib_range.hpp);
+  // unused with DXMT_D9_IB_RANGE=0.
+  d9ib::RangeState m_range;
   D3D9BufferLockCount m_lockCount;
   UINT m_size;
   DWORD m_usage;

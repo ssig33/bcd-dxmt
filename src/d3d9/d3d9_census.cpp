@@ -161,6 +161,12 @@ uint64_t g_prev_bc_in_bytes;
 uint64_t g_prev_bc_out_bytes;
 uint64_t g_prev_bc_ns;
 
+/* madeira-bcd: DXMT_D9_IB_RANGE's buffer refresh counters (see d3d9_census.hpp). */
+std::atomic<uint64_t> g_rf_count[kRefreshKinds];
+std::atomic<uint64_t> g_rf_bytes[kRefreshKinds];
+uint64_t g_prev_rf_count[kRefreshKinds];
+uint64_t g_prev_rf_bytes[kRefreshKinds];
+
 uint32_t g_prev_q_issued;
 uint32_t g_prev_q_flushed;
 uint32_t g_prev_q_polls;
@@ -275,6 +281,25 @@ void reportBcDecode(const char *why) {
         (double)out_b / 1048576.0, (double)ns / 1e6);
 }
 
+/* madeira-bcd: DXMT_D9_IB_RANGE. One window of the buffer refresh counters, per presented frame. */
+void reportRefresh(uint32_t frames) {
+  double f = frames ? (double)frames : 1.0;
+  uint64_t n[kRefreshKinds], b[kRefreshKinds];
+  for (unsigned k = 0; k < kRefreshKinds; k++) {
+    uint64_t c = g_rf_count[k].load(std::memory_order_relaxed);
+    uint64_t y = g_rf_bytes[k].load(std::memory_order_relaxed);
+    n[k] = c - g_prev_rf_count[k];
+    b[k] = y - g_prev_rf_bytes[k];
+    g_prev_rf_count[k] = c;
+    g_prev_rf_bytes[k] = y;
+  }
+  line("buffer refresh per frame: vb whole %.1f (%.2f MB) | ib whole %.1f (%.2f MB) | ib range %.1f + %.1f renamed (%.3f MB), %.1f "
+       "already stored",
+       n[kRefreshVbWhole] / f, b[kRefreshVbWhole] / f / 1048576.0, n[kRefreshIbWhole] / f, b[kRefreshIbWhole] / f / 1048576.0,
+       n[kRefreshIbRange] / f, n[kRefreshIbRangeRenamed] / f,
+       (b[kRefreshIbRange] + b[kRefreshIbRangeRenamed]) / f / 1048576.0, n[kRefreshIbRangeSkip] / f);
+}
+
 /* MADEIRA: one window's worth of the query-poll instrument. Same windowing
  * rule as the census itself -- unsigned wrap arithmetic against the previous
  * summary's snapshot, so a wrapped counter still yields the right delta. */
@@ -384,6 +409,7 @@ void report() {
     line("buffer lock bytes:%s", buf);
   }
 
+  reportRefresh(frames);
   reportQueries(frames);
   reportBcDecode("census-summary");
 
@@ -735,6 +761,14 @@ void dumpLastCalls(const char *why) {
     shown++;
   }
   Logger::info(str::format("[d3d9-last] end (", shown, " entries)"));
+}
+
+/* madeira-bcd: DXMT_D9_IB_RANGE. */
+void bufferRefresh(unsigned kind, uint64_t bytes) {
+  if (!g_on || kind >= kRefreshKinds)
+    return;
+  g_rf_count[kind].fetch_add(1, std::memory_order_relaxed);
+  g_rf_bytes[kind].fetch_add(bytes, std::memory_order_relaxed);
 }
 
 void lockBytes(unsigned n) {

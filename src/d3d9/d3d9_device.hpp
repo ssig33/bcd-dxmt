@@ -9,6 +9,7 @@
 #include "d3d9_common_texture.hpp"
 #include "d3d9_diag.hpp"
 #include "d3d9_enc_state.hpp"
+#include "d3d9_ib_range.hpp"
 #include "d3d9_mem.hpp"
 #include "d3d9_multithread.hpp"
 #include "d3d9_state_block_changes.hpp"
@@ -1089,7 +1090,9 @@ private:
   // currentOffset snapshot at queue time).
   // Ref-counted state travels via setters to D9EncodingState on encode thread;
   // override_* args are per-call, not device state.
-  D3D9DrawCapture BuildDrawCapture();
+  // madeira-bcd: DXMT_D9_IB_RANGE. ib_lo / ib_hi: the bytes of the bound index buffer the draw reads, d9ib::kWhole for the whole buffer
+  // or an unknown range, d9ib::kNone when the draw does not read the bound index buffer on the GPU. Ignored with DXMT_D9_IB_RANGE=0.
+  D3D9DrawCapture BuildDrawCapture(uint32_t ib_lo = d9ib::kWhole, uint32_t ib_hi = d9ib::kWhole);
 
   // Op-stream queue helpers. QueueBatchedDraw appends to m_pendingDraws
   // *and* records its position in m_pendingOps; QueueBlitOp does the

@@ -5,6 +5,7 @@
 #include "d3d9_private_data.hpp"
 #include "d3d9_resource_priority.hpp"
 #include "log/log.hpp"
+#include "util_env.hpp"
 #include "wsi_platform.hpp"
 
 #include "d3d9_census.hpp"
@@ -108,6 +109,18 @@ lockDirect(
 }
 
 } // namespace
+
+// madeira-bcd: DXMT_D9_IB_RANGE (round 624). On unless the environment says 0; read once, said once.
+bool
+d9ib::rangeRefreshEnabled() {
+  static const bool on = [] {
+    const bool v = env::getEnvVar("DXMT_D9_IB_RANGE") != "0";
+    Logger::info(v ? "[ib-range] r624 on: an indexed draw stores only the index bytes it reads (DXMT_D9_IB_RANGE=0 turns it off)"
+                   : "[ib-range] r624 off (DXMT_D9_IB_RANGE=0): every draw refreshes the whole index buffer, as before");
+    return v;
+  }();
+  return on;
+}
 
 MTLD3D9VertexBuffer::MTLD3D9VertexBuffer(
     MTLD3D9Device *device, UINT size, DWORD usage, DWORD fvf, D3DPOOL pool, void *host_ptr, Rc<dxmt::Buffer> dxmt_buffer
@@ -234,6 +247,8 @@ MTLD3D9VertexBuffer::refreshWholeMirror() {
   {
     m_dynamic->immediateName()->updateContents(0, m_hostPtr, m_size, m_dynamic->immediateSuballocation());
   }
+  // madeira-bcd: DXMT_D9_IB_RANGE's census line counts every refresh (text only).
+  census::bufferRefresh(census::kRefreshVbWhole, m_size);
   // Still mapped means the application can write more before the next draw
   // without telling us, so the cache cannot be declared current yet.
   m_dirty = m_writeLocked;
@@ -528,9 +543,65 @@ MTLD3D9IndexBuffer::refreshWholeMirror() {
   {
     m_dynamic->immediateName()->updateContents(0, m_hostPtr, m_size, m_dynamic->immediateSuballocation());
   }
+  census::bufferRefresh(census::kRefreshIbWhole, m_size);
   // Still mapped means the application can write more before the next draw
   // without telling us, so the cache cannot be declared current yet.
   m_dirty = m_writeLocked;
+  // madeira-bcd: DXMT_D9_IB_RANGE. The fresh generation holds the whole mirror.
+  if (d9ib::rangeRefreshEnabled())
+    m_range.onWholeStored(m_writeLocked, m_size);
+}
+
+// madeira-bcd: DXMT_D9_IB_RANGE (round 624, Call of Duty: World at War K8K2D3; tools/patch-dxmt-d9-ib-range.py). An indexed draw reads
+// exactly [lo, hi) of this buffer, so only those bytes have to reach the generation it binds, whatever the application wrote
+// elsewhere. Bytes an earlier draw of the current generation read are never overwritten: such a range renames first (the earlier
+// draws keep their generation, as on the whole-mirror path). The generation then holds what draws stored, not the whole mirror, so
+// m_dirty stays set and a draw that reads the buffer without a range takes the whole-mirror refresh. Calling thread, device lock.
+void
+MTLD3D9IndexBuffer::refreshRange(uint32_t lo, uint32_t hi) {
+  if (m_direct)   // madeira-bcd: a direct-mapped buffer (MADEIRA_D3D9_DIRECT_MAP=1) has no mirror to store from
+    return;
+  const d9ib::Action action = m_range.onRangeDraw(lo, hi, m_writeLocked);
+  if (action == d9ib::Action::Skip) {
+    census::bufferRefresh(census::kRefreshIbRangeSkip, 0);
+    return;
+  }
+  if (action == d9ib::Action::Whole) {
+    m_dirty = true;
+    refreshWholeMirror();
+    return;
+  }
+  bool renamed = false;
+  if (action == d9ib::Action::RenameStore) {
+    // The whole-mirror path's rename, with its fallbacks (a full drain, then the current generation, which nothing unfinished reads
+    // after the drain).
+    if (FAILED(renameDynamicBuffer(
+            m_device, m_dynamic.ptr(), m_device->m_currentCmdSeq,
+            m_device->m_cachedSignaled.load(std::memory_order_acquire)
+        ))) {
+      if (m_device->drainForDynamicRename()) {
+        if (FAILED(renameDynamicBuffer(
+                m_device, m_dynamic.ptr(), m_device->m_currentCmdSeq,
+                m_device->m_cachedSignaled.load(std::memory_order_acquire)
+            )))
+          m_device->noteRenameInPlace();
+      } else {
+        static bool warned = false;
+        if (!warned) {
+          warned = true;
+          Logger::warn("d3d9: out of video memory refreshing a dynamic index buffer range; the draw reads stale contents");
+        }
+        return;
+      }
+    }
+    renamed = true;
+  }
+  m_dynamic->immediateName()->updateContents(
+      lo, static_cast<const char *>(m_hostPtr) + lo, hi - lo, m_dynamic->immediateSuballocation()
+  );
+  m_range.onRangeStored(lo, hi, renamed, m_writeLocked);
+  m_dirty = true;
+  census::bufferRefresh(renamed ? census::kRefreshIbRangeRenamed : census::kRefreshIbRange, hi - lo);
 }
 
 void
@@ -683,6 +754,8 @@ MTLD3D9IndexBuffer::Lock(UINT OffsetToLock, UINT SizeToLock, void **ppbData, DWO
   if (buffer_lock_updates_dirty(Flags)) {
     m_dirty = true;
     m_writeLocked = true;
+    // madeira-bcd: DXMT_D9_IB_RANGE. Any stored byte may change now (unused with DXMT_D9_IB_RANGE=0).
+    m_range.onWriteLock();
   }
   m_lockCount.increment();
   *ppbData = static_cast<char *>(m_hostPtr) + OffsetToLock;
