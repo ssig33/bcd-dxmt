@@ -1415,6 +1415,16 @@ remember_behavior_flags(void *device, DWORD flags) {
   device_flags()[device] = flags;
 }
 
+/* madeira-bcd: d9-batch-safety (build 1006, Grim Dawn WBK361): opt-in env.MADEIRA_D3D9_FORCE_MT=1 keeps
+ * D3DCREATE_MULTITHREADED enabled when creating the native D3D9 device (default off). */
+static bool d3d9_native_force_mt(void) {
+  static const bool enabled = [] {
+    const char *v = std::getenv("MADEIRA_D3D9_FORCE_MT");
+    return v && v[0] == '1' && v[1] == '\0';
+  }();
+  return enabled;
+}
+
 /* IDirect3D9Ex::CreateDevice -- slot 16, sync */
 HRESULT
 d3d9_native_D3D9Ex_CreateDevice(d3d9_native_handle self, UINT adapter_idx, D3DDEVTYPE device_type,
@@ -1433,7 +1443,8 @@ d3d9_native_D3D9Ex_CreateDevice(d3d9_native_handle self, UINT adapter_idx, D3DDE
 
     IDirect3DDevice9 *created = nullptr;
     HRESULT hr = _self->CreateDevice(adapter_idx, device_type, focus_window,
-                                     flags & ~(DWORD)D3DCREATE_MULTITHREADED,
+                                     d3d9_native_force_mt() ? (flags | (DWORD)D3DCREATE_MULTITHREADED)
+                                                            : (flags & ~(DWORD)D3DCREATE_MULTITHREADED),
                                      parameters, &created);
     if (SUCCEEDED(hr) && created)
       remember_behavior_flags(
@@ -1467,7 +1478,8 @@ d3d9_native_D3D9Ex_CreateDeviceEx(d3d9_native_handle self, UINT adapter_idx, D3D
     /* The SDK declares pFullscreenDisplayMode non-const while the runtime
      * only reads it; d3d9_api.py describes it as the input it is. */
     HRESULT hr = _self->CreateDeviceEx(adapter_idx, device_type, focus_window,
-                                       flags & ~(DWORD)D3DCREATE_MULTITHREADED, parameters,
+                                       d3d9_native_force_mt() ? (flags | (DWORD)D3DCREATE_MULTITHREADED)
+                                                              : (flags & ~(DWORD)D3DCREATE_MULTITHREADED), parameters,
                                        const_cast<D3DDISPLAYMODEEX *>(mode), &created);
     if (SUCCEEDED(hr) && created)
       remember_behavior_flags(static_cast<void *>(created), flags);

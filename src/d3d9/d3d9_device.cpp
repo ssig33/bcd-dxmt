@@ -535,7 +535,7 @@ MTLD3D9Device::MTLD3D9Device(
 ) :
     m_parent(parent),
     m_isEx(isEx),
-    m_multithread(behaviorFlags & D3DCREATE_MULTITHREADED),
+    m_multithread((behaviorFlags & D3DCREATE_MULTITHREADED) || env::getEnvVar("MADEIRA_D3D9_FORCE_MT") == "1"), /* madeira-bcd: d9-batch-safety */
     m_metalDevice(std::move(metalDevice)),
     m_dxmtQueue(std::make_unique<dxmt::CommandQueue>(m_metalDevice)),
     m_internalCmdLib(m_metalDevice),
@@ -10507,6 +10507,13 @@ MTLD3D9Device::ResolveBatchedDrawForChunk(
   // every POSITIONT draw takes the generated path whatever is bound.
   if (!decl || !rt0)
     return false;
+  /* madeira-bcd: d9-batch-safety (Grim Dawn WBK361): guard against a null/incomplete pod_snapshot from a racing caller. */
+  if (!bd.pod_snapshot || !bd.pod_snapshot->render_states || !bd.pod_snapshot->sampler_states) {
+    static std::atomic<uint32_t> null_pod{0};
+    if (null_pod.fetch_add(1, std::memory_order_relaxed) < 8)
+      Logger::warn("[d9-batch] madeira-bcd: d9-batch-safety null pod_snapshot in ResolveBatchedDrawForChunk");
+    return false;
+  }
   // Read the flag the declaration derived at creation rather than rescanning
   // its elements: this runs on every draw with a shader bound, outside the
   // cluster cache, so the scan was the per-draw cost of a fixed property.
@@ -10988,6 +10995,12 @@ MTLD3D9Device::FlushDrawBatch() {
 
     for (auto &ref : ops) {
       if (ref.kind == PendingOpRef::SetRef) {
+        if (ref.index >= ref_ops.size()) {
+          static std::atomic<uint32_t> oob_ref{0};
+          if (oob_ref.fetch_add(1, std::memory_order_relaxed) < 8)
+            Logger::warn(str::format("[d9-batch] madeira-bcd: d9-batch-safety OOB SetRef idx=", ref.index, " size=", ref_ops.size()));
+          continue;
+        }
         // Apply the ref-state mutation onto the persistent encode-side
         // mirror BEFORE any subsequent Draw reads it. The walker is the
         // sole writer of m_encodeSideRefs; mutating mid-encoder is safe
@@ -10997,6 +11010,12 @@ MTLD3D9Device::FlushDrawBatch() {
         continue;
       }
       if (ref.kind == PendingOpRef::Draw) {
+        if (ref.index >= draws.size()) {
+          static std::atomic<uint32_t> oob_draw{0};
+          if (oob_draw.fetch_add(1, std::memory_order_relaxed) < 8)
+            Logger::warn(str::format("[d9-batch] madeira-bcd: d9-batch-safety OOB Draw idx=", ref.index, " size=", draws.size()));
+          continue;
+        }
         auto &bd = draws[ref.index];
         {
           // Reset before every resolve. The record is reused across draws to
@@ -11076,6 +11095,12 @@ MTLD3D9Device::FlushDrawBatch() {
         prev_attachments.resolved_rt_count = res.resolved_rt_count;
         prev_attachments.valid = true;
       } else { // Blit
+        if (ref.index >= blits.size()) {
+          static std::atomic<uint32_t> oob_blit{0};
+          if (oob_blit.fetch_add(1, std::memory_order_relaxed) < 8)
+            Logger::warn(str::format("[d9-batch] madeira-bcd: d9-batch-safety OOB Blit idx=", ref.index, " size=", blits.size()));
+          continue;
+        }
         auto &op = blits[ref.index];
         switch (op.kind) {
         case MTLD3D9Device::PendingBlitOp::Kind::Stretch:
