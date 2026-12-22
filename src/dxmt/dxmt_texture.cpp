@@ -216,9 +216,11 @@ Texture::allocate(Flags<TextureAllocationFlag> flags) {
     return ta;
   }
   auto texture = flags.test(TextureAllocationFlag::Shared) ? device_.newSharedTexture(info) : device_.newTexture(info);
+  // Modified by BCD (2026-12-02, internal DXMT texture bounds)
+  const uint64_t allocated_bytes = texture ? mem_census_texture_bytes(info) : 0;
   auto *ta = new TextureAllocation(this, std::move(texture), info, flags);
   ta->census_owner_ = MEMOWN_TEX_PRIVATE;                  /* ml677 */
-  ta->census_bytes_ = mem_census_texture_bytes(info);
+  ta->census_bytes_ = allocated_bytes;
   mem_census_add(MEMOWN_TEX_PRIVATE, ta->census_bytes_);
   return ta;
 }
