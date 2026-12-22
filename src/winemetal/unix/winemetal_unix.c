@@ -2621,6 +2621,54 @@ static uint32_t wmt_blit_cmd_size(unsigned type) {
     }
 }
 
+/* madeira-bcd: luminance probe (tools/patch-winemetal-lum-probe.py) */
+#include <pthread.h>
+#include <time.h>
+static int madeira_lum_probe_on(void) {
+  static int on = -1;
+  if (on < 0) {
+    const char *e = getenv("MADEIRA_LUM_PROBE");
+    on = !(e && e[0] == '0');
+    fprintf(stderr, "[lum-readback] madeira-bcd luminance probe %s (MADEIRA_LUM_PROBE)\n", on ? "on" : "off");
+  }
+  return on;
+}
+static int madeira_is_f32(MTLPixelFormat pf) {
+  return pf == MTLPixelFormatR32Float || pf == MTLPixelFormatRG32Float || pf == MTLPixelFormatRGBA32Float;
+}
+static void madeira_lum_note_copy(id<MTLTexture> src, id<MTLBuffer> dst, uint64_t offset,
+                                  unsigned level, unsigned w, unsigned h) {
+  static id<MTLBuffer> prev_buf;
+  static uint64_t prev_off;
+  static unsigned prev_level, prev_w, prev_h, n;
+  static MTLPixelFormat prev_pf;
+  static struct timespec last;
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&lock);
+  if (prev_buf) {
+    const uint8_t *base = (const uint8_t *)[prev_buf contents];
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double dt = (now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
+    n++;
+    if (base && prev_off + 16 <= [prev_buf length] && (dt >= 0.5 || n <= 4)) {
+      float v[4];
+      memcpy(v, base + prev_off, sizeof v);
+      unsigned comps = prev_pf == MTLPixelFormatR32Float ? 1 : prev_pf == MTLPixelFormatRG32Float ? 2 : 4;
+      fprintf(stderr, "[lum-readback] madeira-bcd #%u fmt %lu level %u %ux%u -> %g %g %g %g (%u comps)\n",
+              n, (unsigned long)prev_pf, prev_level, prev_w, prev_h, v[0], v[1], v[2], v[3], comps);
+      last = now;
+    }
+    [prev_buf release];
+    prev_buf = nil;
+  }
+  prev_buf = [dst retain];
+  prev_off = offset;
+  prev_level = level; prev_w = w; prev_h = h;
+  prev_pf = src.pixelFormat;
+  pthread_mutex_unlock(&lock);
+}
+
 static NTSTATUS
 _MTLBlitCommandEncoder_encodeCommands(void *obj) {
   struct unixcall_generic_obj_cmd_noret *params = obj;
@@ -2714,6 +2762,10 @@ _MTLBlitCommandEncoder_encodeCommands(void *obj) {
        * (all-zero DepthTarget files in ph-rdr55). */
       if (!body->options && !texture_upload_pitch_ok(src, body->size.width, body->bytes_per_row))
         break;
+      if (madeira_lum_probe_on() && madeira_is_f32(src.pixelFormat) && body->size.width <= 4 &&
+          body->size.height <= 4 && body->size.depth <= 1)   /* madeira-bcd: luminance probe */
+        madeira_lum_note_copy(src, (id<MTLBuffer>)body->dst, body->offset, (unsigned)body->level,
+                              (unsigned)body->size.width, (unsigned)body->size.height);
       [encoder copyFromTexture:src
                        sourceSlice:body->slice
                        sourceLevel:body->level
@@ -2741,6 +2793,14 @@ _MTLBlitCommandEncoder_encodeCommands(void *obj) {
     }
     case WMTBlitCommandGenerateMipmaps: {
       struct wmtcmd_blit_generate_mipmaps *body = (struct wmtcmd_blit_generate_mipmaps *)next;
+      if (madeira_lum_probe_on()) {   /* madeira-bcd: luminance probe */
+        id<MTLTexture> t = (id<MTLTexture>)body->texture;
+        static unsigned f32_mips;
+        if (madeira_is_f32(t.pixelFormat) && (++f32_mips <= 8 || (f32_mips & 511) == 0))
+          fprintf(stderr, "[f32-mipgen] madeira-bcd GenerateMips #%u fmt %lu %lux%lu levels %lu\n", f32_mips,
+                  (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height,
+                  (unsigned long)t.mipmapLevelCount);
+      }
       [encoder generateMipmapsForTexture:(id<MTLTexture>)body->texture];
       break;
     }
