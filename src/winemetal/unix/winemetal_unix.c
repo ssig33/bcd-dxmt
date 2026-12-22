@@ -7809,6 +7809,12 @@ _MTLDevice_newResidencySet(void *obj) {
   return STATUS_SUCCESS;
 }
 
+/* madeira-bcd: residency-set lock (build 1022; Ghost of Tsushima HZP968: AGXMetalG19P+0x4b0 SEGV inside
+ * _MTLResidencySet_commit): MTLResidencySet mutations are not thread-safe. Serialize
+ * addAllocation / removeAllocation / commit / addResidencySet with a strict leaf lock
+ * (wmt_stale_check stays outside so it never nests with g_wmt_freed_lock). */
+static os_unfair_lock g_wmt_resset_lock = OS_UNFAIR_LOCK_INIT;
+
 static NTSTATUS
 _MTLResidencySet_addAllocation(void *obj) {
   struct unixcall_generic_obj_obj_noret *params = obj;
@@ -7817,9 +7823,12 @@ _MTLResidencySet_addAllocation(void *obj) {
     wmtr_call(RM_OP_RESIDENCY_ADD, &a, sizeof a, 0, 0, 0);
     return STATUS_SUCCESS;
   }
-  if (@available(iOS 18.0, macOS 15.0, *))
+  if (@available(iOS 18.0, macOS 15.0, *)) {
     wmt_stale_check(params->arg, "residency add");   /* ml1156 */
+    os_unfair_lock_lock(&g_wmt_resset_lock);
     [(id<MTLResidencySet>)params->handle addAllocation:(id<MTLAllocation>)params->arg];
+    os_unfair_lock_unlock(&g_wmt_resset_lock);
+  }
   return STATUS_SUCCESS;
 }
 
@@ -7830,8 +7839,11 @@ static NTSTATUS
 _MTLResidencySet_removeAllocation(void *obj) {
   struct unixcall_generic_obj_obj_noret *params = obj;
   if (wmtr_enabled()) return STATUS_SUCCESS;   /* the remote host owns its own set */
-  if (@available(iOS 18.0, macOS 15.0, *))
+  if (@available(iOS 18.0, macOS 15.0, *)) {
+    os_unfair_lock_lock(&g_wmt_resset_lock);
     [(id<MTLResidencySet>)params->handle removeAllocation:(id<MTLAllocation>)params->arg];
+    os_unfair_lock_unlock(&g_wmt_resset_lock);
+  }
   return STATUS_SUCCESS;
 }
 
@@ -7926,8 +7938,10 @@ _MTLResidencySet_commit(void *obj) {
     return STATUS_SUCCESS;
   }
   if (@available(iOS 18.0, macOS 15.0, *)) {
+    os_unfair_lock_lock(&g_wmt_resset_lock);
     [(id<MTLResidencySet>)params->handle commit];
     [(id<MTLResidencySet>)params->handle requestResidency];
+    os_unfair_lock_unlock(&g_wmt_resset_lock);
   }
   return STATUS_SUCCESS;
 }
@@ -7940,8 +7954,11 @@ _MTLCommandQueue_addResidencySet(void *obj) {
     wmtr_call(RM_OP_QUEUE_ADD_RESIDENCY, &a, sizeof a, 0, 0, 0);
     return STATUS_SUCCESS;
   }
-  if (@available(iOS 18.0, macOS 15.0, *))
+  if (@available(iOS 18.0, macOS 15.0, *)) {
+    os_unfair_lock_lock(&g_wmt_resset_lock);
     [(id<MTLCommandQueue>)params->handle addResidencySet:(id<MTLResidencySet>)params->arg];
+    os_unfair_lock_unlock(&g_wmt_resset_lock);
+  }
   return STATUS_SUCCESS;
 }
 
