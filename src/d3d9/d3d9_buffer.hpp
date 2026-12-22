@@ -8,6 +8,7 @@
 #include "d3d9.h"
 #include "d3d9_buffer_map.hpp"
 #include "d3d9_ib_range.hpp"
+#include "d3d9_vb_range.hpp"
 #include "dxmt_buffer.hpp"
 #include "dxmt_dynamic.hpp"
 
@@ -83,6 +84,13 @@ public:
   // also what lets the copy be hoisted ahead of a render pass instead of
   // splitting one.
   void refreshWholeMirror();
+  // madeira-bcd: DXMT_D9_VB_RANGE (d3d9_vb_range.hpp). refreshRange: a non-indexed draw that reads [lo, hi) of this buffer; noteWholeRead:
+  // a draw that read it without saying where. Called only while DXMT_D9_VB_RANGE=1 (off by default).
+  void refreshRange(uint32_t lo, uint32_t hi);
+  void
+  noteWholeRead() {
+    m_range.onWholeRead(m_size);
+  }
   // Raw access to the owning device: same rationale as
   // MTLD3D9Surface / MTLD3D9Texture: SetStreamSource's cross-device
   // check needs identity, not a public ref, on a hot path.
@@ -129,6 +137,9 @@ private:
   // (d3d9_buffer_map.hpp, direct mapping): a DEFAULT + DYNAMIC buffer in a
   // 64-bit guest. There is then no mirror and nothing to refresh.
   bool m_direct = false;
+  // madeira-bcd: DXMT_D9_VB_RANGE. Which bytes of the current generation draws read and which hold the mirror (d3d9_ib_range.hpp's state
+  // machine); unused unless DXMT_D9_VB_RANGE=1.
+  d9ib::RangeState m_range;
   // Nested Lock/Unlock depth; the upload fires on the outer Unlock only.
   D3D9BufferLockCount m_lockCount;
   // The process-owned host mirror, never registered with Metal; the dtor

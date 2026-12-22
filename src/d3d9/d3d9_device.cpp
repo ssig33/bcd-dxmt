@@ -7459,7 +7459,8 @@ MTLD3D9Device::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, U
     if (ib_handle == 0)
       return D3D_OK;
     BatchedDraw draw{};
-    draw.cap = BuildDrawCapture(d9ib::kNone, d9ib::kNone);  // madeira-bcd: DXMT_D9_IB_RANGE, not the bound index buffer
+    // madeira-bcd: DXMT_D9_VB_RANGE. The fan's own index buffer reads the vertices [StartVertex, StartVertex + PrimitiveCount + 2) of every stream.
+    draw.cap = BuildDrawCapture(d9ib::kNone, d9ib::kNone, StartVertex, static_cast<uint64_t>(PrimitiveCount) + 2u);
     draw.type = BatchedDraw::kIndexed;
     draw.primitive_type = D3DPT_TRIANGLELIST;
     draw.vertex_or_index_count = PrimitiveCount * 3;
@@ -7473,7 +7474,9 @@ MTLD3D9Device::DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, U
   }
   UINT vertex_count = prim_to_vertex_count(PrimitiveType, PrimitiveCount);
   BatchedDraw draw{};
-  draw.cap = BuildDrawCapture(d9ib::kNone, d9ib::kNone);  // madeira-bcd: DXMT_D9_IB_RANGE, not the bound index buffer
+  // madeira-bcd: DXMT_D9_VB_RANGE. The draw reads the vertices [StartVertex, StartVertex + count) of every stream (a primitive type it does not
+  // know gives 0: no range).
+  draw.cap = BuildDrawCapture(d9ib::kNone, d9ib::kNone, StartVertex, d9vb::vertexCount(PrimitiveType, PrimitiveCount));
   draw.type = BatchedDraw::kNonIndexed;
   draw.primitive_type = PrimitiveType;
   draw.vertex_or_index_count = vertex_count;
@@ -7623,7 +7626,7 @@ MTLD3D9Device::DrawIndexedPrimitive(
 // Validation gate reads from capture (caller-provided or UP-built at queue time).
 // UP build at queue time ensures validation sees shader/RT bindings from draw thread, not FlushDrawBatch thread.
 MTLD3D9Device::D3D9DrawCapture
-MTLD3D9Device::BuildDrawCapture(uint32_t ib_lo, uint32_t ib_hi) {
+MTLD3D9Device::BuildDrawCapture(uint32_t ib_lo, uint32_t ib_hi, uint32_t vb_first, uint64_t vb_count) {
   // Bring every bound buffer's device copy up to date before the record timer
   // starts. The refresh charges itself to the staging axis, so timing it here as
   // well would count it on two axes that the frontend total adds together, and
@@ -7631,9 +7634,15 @@ MTLD3D9Device::BuildDrawCapture(uint32_t ib_lo, uint32_t ib_hi) {
   // cache is current, and refreshing every stream before any is frozen still
   // leaves each rename ahead of the freeze that names it. The pre-draw sweeps in
   // QueueBatchedDraw sit outside their timer for the same reason.
-  for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS; ++s) {
-    if (auto *vb = m_vertexBuffers[s].ptr())
-      vb->refreshWholeMirror();
+  // madeira-bcd: DXMT_D9_VB_RANGE (d3d9_vb_range.hpp). Off by default: the loop below, as it was. With DXMT_D9_VB_RANGE=1 a non-indexed
+  // draw refreshes only the vertex bytes it reads, and every other draw keeps the whole-mirror refresh.
+  if (d9vb::rangeRefreshEnabled()) {
+    RefreshVertexBuffersForDraw(vb_first, vb_count);
+  } else {
+    for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS; ++s) {
+      if (auto *vb = m_vertexBuffers[s].ptr())
+        vb->refreshWholeMirror();
+    }
   }
   if (m_indexBuffer.ptr() != nullptr) {
     // madeira-bcd: DXMT_D9_IB_RANGE (d3d9_ib_range.hpp). With DXMT_D9_IB_RANGE=0 every draw refreshes the whole mirror, as before.
@@ -7692,6 +7701,56 @@ MTLD3D9Device::BuildDrawCapture(uint32_t ib_lo, uint32_t ib_hi) {
   }
 
   return cap;
+}
+
+// madeira-bcd: DXMT_D9_VB_RANGE (Resident Evil 4, B1TDSR; d3d9_vb_range.hpp, tools/patch-dxmt-d9-vb-range.py). BuildDrawCapture's
+// vertex-buffer refresh while DXMT_D9_VB_RANGE=1. A non-indexed draw (vb_first != d9vb::kWhole) reads the vertices
+// [vb_first, vb_first + vb_count) of every bound stream, so only those bytes have to reach the generation it binds: d9vb::planDraw says
+// for which streams that holds (a declaration whose elements fit the stride, the default frequency everywhere, a known stride, a
+// buffer of its own). Every other stream, and every draw that gave no range (indexed, user-pointer, ProcessVertices), takes the
+// whole-mirror refresh and marks the whole buffer read. Refreshing every stream before any is frozen keeps each rename ahead of the
+// freeze that names it, as in the loop this replaces. Calling thread, device lock, between draws.
+void
+MTLD3D9Device::RefreshVertexBuffersForDraw(uint32_t vb_first, uint64_t vb_count) {
+  static_assert(sizeof(UINT) == sizeof(uint32_t), "m_streamFreq is read as uint32_t");
+  static_assert(D3D9_MAX_VERTEX_STREAMS == d9vb::kMaxStreams, "d3d9_vb_range.hpp mirrors the stream count");
+  static_assert(
+      d9vb::kPointList == D3DPT_POINTLIST && d9vb::kLineList == D3DPT_LINELIST && d9vb::kLineStrip == D3DPT_LINESTRIP &&
+          d9vb::kTriangleList == D3DPT_TRIANGLELIST && d9vb::kTriangleStrip == D3DPT_TRIANGLESTRIP &&
+          d9vb::kTriangleFan == D3DPT_TRIANGLEFAN,
+      "d3d9_vb_range.hpp mirrors the primitive types"
+  );
+  d9vb::StreamIn in[D3D9_MAX_VERTEX_STREAMS];
+  for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS; ++s) {
+    auto *vb = m_vertexBuffers[s].ptr();
+    in[s] = {vb, m_streamOffsets[s], m_streamStrides[s], 0, vb ? vb->size() : 0};
+  }
+  const bool declared = m_vertexDeclaration.ptr() != nullptr;
+  if (declared && vb_first != d9vb::kWhole) {
+    // How far into one vertex the declaration reaches on each stream. An element that reaches past the stream's stride would read
+    // bytes of the next vertex (or past the last one) that the range of the draw does not cover: that stream keeps the whole refresh.
+    const D3DVERTEXELEMENT9 *e = m_vertexDeclaration->elements();
+    for (UINT i = 0, n = m_vertexDeclaration->elementCount(); i < n; ++i) {
+      if (e[i].Stream >= D3D9_MAX_VERTEX_STREAMS)   // D3DDECL_END, and the streams the draw drops
+        continue;
+      const uint32_t end = e[i].Offset + decl_element_byte_size(e[i].Type);
+      if (end > in[e[i].Stream].extent)
+        in[e[i].Stream].extent = end;
+    }
+  }
+  d9vb::StreamPlan plan[D3D9_MAX_VERTEX_STREAMS];
+  d9vb::planDraw(vb_first, vb_count, declared, m_streamFreq, in, plan);
+  for (uint32_t s = 0; s < D3D9_MAX_VERTEX_STREAMS; ++s) {
+    auto *vb = m_vertexBuffers[s].ptr();
+    if (!vb)
+      continue;
+    if (plan[s].range) {
+      vb->refreshRange(plan[s].lo, plan[s].hi);
+    } else {
+      vb->refreshWholeMirror();
+      vb->noteWholeRead();
+    }
+  }
 }
 
 void

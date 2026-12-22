@@ -293,11 +293,14 @@ void reportRefresh(uint32_t frames) {
     g_prev_rf_count[k] = c;
     g_prev_rf_bytes[k] = y;
   }
+  /* madeira-bcd: DXMT_D9_VB_RANGE: the vertex buffer's range fields (stores, renames, MB, draws whose bytes were already stored) end the line. */
   line("buffer refresh per frame: vb whole %.1f (%.2f MB) | ib whole %.1f (%.2f MB) | ib range %.1f + %.1f renamed (%.3f MB), %.1f "
-       "already stored",
+       "already stored | vb range %.1f + %.1f renamed (%.3f MB), %.1f already stored",
        n[kRefreshVbWhole] / f, b[kRefreshVbWhole] / f / 1048576.0, n[kRefreshIbWhole] / f, b[kRefreshIbWhole] / f / 1048576.0,
        n[kRefreshIbRange] / f, n[kRefreshIbRangeRenamed] / f,
-       (b[kRefreshIbRange] + b[kRefreshIbRangeRenamed]) / f / 1048576.0, n[kRefreshIbRangeSkip] / f);
+       (b[kRefreshIbRange] + b[kRefreshIbRangeRenamed]) / f / 1048576.0, n[kRefreshIbRangeSkip] / f, n[kRefreshVbRange] / f,
+       n[kRefreshVbRangeRenamed] / f, (b[kRefreshVbRange] + b[kRefreshVbRangeRenamed]) / f / 1048576.0,
+       n[kRefreshVbRangeSkip] / f);
 }
 
 /* MADEIRA: one window's worth of the query-poll instrument. Same windowing

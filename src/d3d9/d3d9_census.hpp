@@ -157,7 +157,12 @@ enum : unsigned {
   kRefreshIbRange = 2,
   kRefreshIbRangeRenamed = 3,
   kRefreshIbRangeSkip = 4,
-  kRefreshKinds = 5
+  /* madeira-bcd: DXMT_D9_VB_RANGE (Resident Evil 4, B1TDSR): a vertex buffer's range (only with DXMT_D9_VB_RANGE=1) into the current
+   * generation or after a rename, and a range draw whose bytes were already stored. */
+  kRefreshVbRange = 5,
+  kRefreshVbRangeRenamed = 6,
+  kRefreshVbRangeSkip = 7,
+  kRefreshKinds = 8
 };
 void bufferRefresh(unsigned kind, uint64_t bytes);
 
