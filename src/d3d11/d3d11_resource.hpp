@@ -10,6 +10,8 @@
 #include "dxgi_resource.hpp"
 #include "dxmt_resource_binding.hpp"
 #include "log/log.hpp"
+#include "util_env.hpp"   /* madeira-bcd: views hold their resource privately */
+#include <atomic>
 #include "../d3d10/d3d10_buffer.hpp"
 #include "../d3d10/d3d10_texture.hpp"
 #include "../d3d10/d3d10_view.hpp"
@@ -354,6 +356,21 @@ struct tag_unordered_access_view {
   using D3D10_IMPL = ImaginaryD3D10UnorderedAccessView;
 };
 
+/* madeira-bcd: views hold their resource privately (night round 2026-11-11, Hatred PKJ7ZW): env.MADEIRA_VIEW_PRIVATE_REF = 1; off by default.
+ * Unreal Engine 4.10 checks that its back buffer has exactly one reference before a resize; DXMT's views counted as public ones. */
+inline bool MadeiraViewPrivateRefOn() {
+  static const bool on = [] {
+    const std::string env_v = env::getEnvVar("MADEIRA_VIEW_PRIVATE_REF");
+    return !env_v.empty() && env_v != "0";
+  }();
+  return on;
+}
+
+inline unsigned MadeiraViewRefLogCount() {
+  static std::atomic<unsigned> logged{0};
+  return ++logged;
+}
+
 template <typename tag, typename... Base>
 class TResourceViewBase
     : public MTLD3D11DeviceChild<typename tag::COM_IMPL, Base...> {
@@ -364,6 +381,32 @@ public:
         d3d10(static_cast<typename tag::COM_IMPL *>(this)), resource(pResource) {
     if (pDesc) {
       desc = *pDesc;
+    }
+    /* madeira-bcd: views hold their resource privately: the public reference `resource` just took becomes a private one (see MadeiraViewPrivateRefOn) */
+    if constexpr (requires(typename tag::RESOURCE_IMPL *r) { r->AddRefPrivate(); r->ReleasePrivate(); r->GetPrivateRefCount(); }) {
+      if (MadeiraViewPrivateRefOn() && resource) {
+        resource->AddRefPrivate();
+        ULONG public_after = resource->Release();
+        priv_ = true;
+        unsigned n = MadeiraViewRefLogCount();
+        if (n <= 6) {
+          const char *kind = std::is_same_v<typename tag::COM, ID3D11ShaderResourceView> ? "SRV"
+                             : std::is_same_v<typename tag::COM, ID3D11UnorderedAccessView> ? "UAV"
+                             : std::is_same_v<typename tag::COM, ID3D11RenderTargetView> ? "RTV" : "DSV";
+          ERR("[view-ref] madeira-bcd #", n, " kind=", kind, " resource=", (const void *)resource.ptr(), " public=", public_after + 1, "->",
+              public_after, " private=", resource->GetPrivateRefCount());
+        }
+      }
+    }
+  }
+
+  ~TResourceViewBase() {
+    /* madeira-bcd: views hold their resource privately: give the public reference back before the Com<> member releases it */
+    if constexpr (requires(typename tag::RESOURCE_IMPL *r) { r->AddRefPrivate(); r->ReleasePrivate(); r->GetPrivateRefCount(); }) {
+      if (priv_) {
+        resource->AddRef();
+        resource->ReleasePrivate();
+      }
     }
   }
 
@@ -435,6 +478,7 @@ protected:
   strong ref to resource
   */
   Com<typename tag::RESOURCE_IMPL> resource;
+  bool priv_ = false;   /* madeira-bcd: views hold their resource privately: `resource` holds a private reference, not a public one */
 };
 
 #pragma region Resource Factory
