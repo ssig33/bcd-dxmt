@@ -17,4 +17,8 @@ HRESULT
 OpenSharedFence(MTLD3D11Device *pDevice, HANDLE hResource,
                 REFIID riid, void **ppFence);
 
+/* madeira-bcd: lsfg bridge: a fence whose Metal shared event the caller also wants (d3d11_lsfg_bridge.cpp). */
+HRESULT
+CreateFenceExposingEvent(MTLD3D11Device *pDevice, UINT64 InitialValue, obj_handle_t *pEvent, ID3D11Fence **ppFence);
+
 } // namespace dxmt
