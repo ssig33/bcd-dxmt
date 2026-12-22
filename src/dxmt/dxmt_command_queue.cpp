@@ -243,11 +243,12 @@ CommandQueue::AccountGpuTime(obj_handle_t cmdbuf, uint64_t frame) {
   const double waits = take(g_perf.map_waits), wait_ms = take(g_perf.map_wait_ns) / 1e6,
                unsubmitted = take(g_perf.map_waits_unsubmitted);
   const double pe = take(g_perf.polls_event), po = take(g_perf.polls_other);
+  const double parked = take(g_perf.polls_parked), park_ms = take(g_perf.park_ns) / 1e6;   /* madeira-bcd d11-query-park-v1 */
   const double draws = take(g_perf.draws), tess = take(g_perf.draws_tess), gs = take(g_perf.draws_gs);
   const double dec_ms = take(g_perf.decode_ns) / 1e6, refill_ms = take(g_perf.refill_ns) / 1e6;
   const double rw_ms = take(g_perf.refill_worker_ns) / 1e6, rq = take(g_perf.refill_queued),
                ra = take(g_perf.refill_applied), rs = take(g_perf.refill_stale), ro = take(g_perf.refill_overbudget);
-  char line[800];
+  char line[900];
   snprintf(line, sizeof(line),
            "[gpu-perf] ml1254 %.0f frames in %.0f ms (%.1f fps): GPU busy %.0f ms = %.0f%% (%.1f ms/frame), "
            "%.1f cmdbufs/frame | readback Map waits %.2f/frame, %.1f ms/frame (%.2f/frame on unsubmitted work) | "
@@ -258,6 +259,10 @@ CommandQueue::AccountGpuTime(obj_handle_t cmdbuf, uint64_t frame) {
            wall_ms > 0 ? busy_ms * 100.0 / wall_ms : 0.0, busy_ms / frames, perf_.cmdbufs / frames, waits / frames,
            wait_ms / frames, unsubmitted / frames, pe / frames, po / frames, draws / frames, tess / frames, gs / frames,
            dec_ms / frames, dec_ms, refill_ms / frames, rw_ms / frames, rq, ra, rs, ro);
+  if (parked > 0) {   /* madeira-bcd d11-query-park-v1: the line is as before unless MADEIRA_D3D11_QUERY_PARK parked a poll */
+    const size_t used = __builtin_strlen(line);
+    snprintf(line + used, sizeof(line) - used, " | parked event polls/frame %.1f, %.2f ms/frame", parked / frames, park_ms / frames);
+  }
   ERR(line);
   perf_.window_frame = frame;
   perf_.window_start = perf_.last_end;

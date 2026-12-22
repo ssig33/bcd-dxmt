@@ -121,12 +121,23 @@ enum class EventState {
 
 constexpr size_t kEventStallThreshold = 64;
 
+/* madeira-bcd d11-query-park-v1 (tools/patch-dxmt-d11-query-park.py): burst polling of an event query. Two pending polls less than this apart
+ * continue a burst; after kEventPollsBeforePark of them the immediate context parks the caller on the queue's shared event (GetData). */
+constexpr uint64_t kEventPollBurstGapNs = 250 * 1000;
+constexpr uint32_t kEventPollsBeforePark = 2;
+
 struct MTLD3D11EventQuery : public ID3D11Query {
   virtual void Issue(uint64_t current_seq_id) = 0;
   virtual EventState CheckEventState(uint64_t coherent_seq_id) = 0;
   /* madeira-bcd d11-query-stuck-v1 (round 624; tools/patch-dxmt-d11-query-stuck.py): the event id the query waits for, for
    * [query-stuck]. Reads only. */
   virtual uint64_t ShouldBeSignaledAt() const { return 0; }
+  /* madeira-bcd d11-query-park-v1: the command chunk that was being recorded when the query was issued (its signal reaches the GPU only once that
+   * chunk is committed), and the burst counter of its pending polls. Defaults: no parking. */
+  virtual void SetIssueChunk(uint64_t chunk_seq_id) { (void)chunk_seq_id; }
+  virtual uint64_t IssueChunk() const { return 0; }
+  /* Records a pending poll at now_ns; true when it continues a burst long enough to park on. */
+  virtual bool NotePendingPoll(uint64_t now_ns) { (void)now_ns; return false; }
 };
 
 template <typename DataType>
@@ -141,6 +152,9 @@ public:
     state = QueryState::Issued;
     should_be_signaled_at = current_seq_id;
     stall_counter = 0;
+    issue_chunk = 0;   /* madeira-bcd d11-query-park-v1 */
+    poll_burst = 0;
+    last_pending_poll_ns = 0;
   }
 
   EventState CheckEventState(uint64_t coherent_seq_id) override {
@@ -163,10 +177,25 @@ public:
 
   uint64_t ShouldBeSignaledAt() const override { return should_be_signaled_at; }   /* madeira-bcd d11-query-stuck-v1 */
 
+  /* madeira-bcd d11-query-park-v1 */
+  void SetIssueChunk(uint64_t chunk_seq_id) override { issue_chunk = chunk_seq_id; }
+  uint64_t IssueChunk() const override { return issue_chunk; }
+  bool NotePendingPoll(uint64_t now_ns) override {
+    if (last_pending_poll_ns && now_ns - last_pending_poll_ns <= kEventPollBurstGapNs)
+      poll_burst = poll_burst < kEventPollsBeforePark + 1 ? poll_burst + 1 : kEventPollsBeforePark + 1;
+    else
+      poll_burst = 1;
+    last_pending_poll_ns = now_ns;
+    return poll_burst > kEventPollsBeforePark;
+  }
+
 private:
   QueryState state = QueryState::Undefined;
   uint32_t stall_counter = 0;
   uint64_t should_be_signaled_at = 0;
+  uint64_t issue_chunk = 0;   /* madeira-bcd d11-query-park-v1 */
+  uint32_t poll_burst = 0;
+  uint64_t last_pending_poll_ns = 0;
 };
 
 HRESULT CreateOcculusionQuery(MTLD3D11Device *pDevice,

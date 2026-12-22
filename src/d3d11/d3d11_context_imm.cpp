@@ -398,6 +398,9 @@ public:
       } else {
         static_cast<MTLD3D11EventQuery *>(pAsync)->Issue(cmd_queue.GetCurrentEventSeqId());
       }
+      /* madeira-bcd d11-query-park-v1: the signal (this one, or the earlier one it reuses) may still be in the chunk being recorded;
+       * GetData parks only once that chunk is out. */
+      static_cast<MTLD3D11EventQuery *>(pAsync)->SetIssueChunk(cmd_queue.CurrentSeqId());
       break;
     }
     case D3D11_QUERY_OCCLUSION:
@@ -458,7 +461,8 @@ public:
       hr = S_OK;
       return;
     }
-    if (++probe.polls % 65536)
+    const bool parked = madeiraParkedPollTaken();   /* madeira-bcd d11-query-park-v1: a poll that parked and stayed pending reads the clock */
+    if (++probe.polls % 65536 && !parked)
       return;
     const uint64_t ms = (now_ns() - probe.t0_ns) / 1000000;
     if (ms >= probe.next_ms) {
@@ -476,6 +480,61 @@ public:
         WARN("[query-watchdog] madeira-bcd query=", query, " type=", (unsigned)type, " pending ", ms, " ms (want=", want,
              " signaled=", cmd_queue.SignaledEventSeqId(), ") is answered as complete; its data is DXMT's own (0, 1 GHz)");
     }
+  }
+
+  /* madeira-bcd d11-query-park-v1 (tools/patch-dxmt-d11-query-park.py, willfaust/dxmt pull request #58 by Dragooon; see that script).
+   * Games build a GPU fence out of `while (GetData(event) == S_FALSE) {}`; once the polls of one query come in a burst this parks the
+   * caller on the queue's shared event until the query's value is signalled, at most 1 ms, and then answers. A one-off poll never
+   * waits. The park happens only once the chunk that holds the signal has been committed, after the flush GetData would do anyway.
+   * Opt-in: env.MADEIRA_D3D11_QUERY_PARK = 1 (exactly "1"). */
+  static bool
+  madeiraQueryParkEnabled() {
+    static const bool enabled = [] {
+      const char *value = std::getenv("MADEIRA_D3D11_QUERY_PARK");
+      bool on = value && !std::strcmp(value, "1");
+      if (on)
+        WARN("[query-park] madeira-bcd: D3D11 event-query parking on (env.MADEIRA_D3D11_QUERY_PARK = 1)");
+      return on;
+    }();
+    return enabled;
+  }
+
+  /* Left by a park whose poll stayed pending, taken by madeiraQueryProbe: a parked poll takes up to 1 ms, so the probe's clock read
+   * (once in 65,536 polls) would put [query-stuck] and the timestamp watchdog 44 times later. */
+  static bool &
+  madeiraParkedFlag() {
+    static thread_local bool parked = false;
+    return parked;
+  }
+
+  static bool
+  madeiraParkedPollTaken() {
+    bool &flag = madeiraParkedFlag();
+    const bool taken = flag;
+    flag = false;
+    return taken;
+  }
+
+  HRESULT
+  madeiraParkOnEventQuery(MTLD3D11EventQuery *query, UINT &GetDataFlags) {
+    if ((GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0) {
+      cmd_queue.CurrentFrameStatistics().event_stall++;
+      Flush();
+      GetDataFlags |= D3D11_ASYNC_GETDATA_DONOTFLUSH; /* done: the tail of GetData must not flush again */
+    }
+    auto now = std::chrono::steady_clock::now();
+    uint64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    if (!query->NotePendingPoll(now_ns) || cmd_queue.CurrentSeqId() <= query->IssueChunk())
+      return S_FALSE;
+    cmd_queue.event.waitUntilSignaledValue(query->ShouldBeSignaledAt(), 1);
+    g_perf.polls_parked.fetch_add(1, std::memory_order_relaxed);
+    g_perf.park_ns.fetch_add(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - now).count(),
+        std::memory_order_relaxed);
+    if (query->CheckEventState(cmd_queue.SignaledEventSeqId()) == EventState::Signaled)
+      return S_OK;
+    madeiraParkedFlag() = true;
+    return S_FALSE;
   }
 
   HRESULT
@@ -508,6 +567,8 @@ public:
       case EventState::Invalid:
         return DXGI_ERROR_INVALID_CALL;
       }
+      if (hr == S_FALSE && madeiraQueryParkEnabled())   /* madeira-bcd d11-query-park-v1 */
+        hr = madeiraParkOnEventQuery(static_cast<MTLD3D11EventQuery *>(pAsync), GetDataFlags);
       break;
     }
     default:
