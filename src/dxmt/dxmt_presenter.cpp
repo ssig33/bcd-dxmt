@@ -5,6 +5,7 @@
 #include "dxmt_presenter.hpp"
 #include "util_likely.hpp"
 #include "dxmt_mem_census.hpp"
+#include "log/log.hpp"   /* madeira-bcd: layer-safe format */
 
 
 namespace dxmt {
@@ -36,6 +37,33 @@ Presenter::Presenter(WMT::Device device, WMT::MetalLayer layer, InternalCommandL
   mem_census_add(MEMOWN_PRESENTER, mem_census_texture_bytes(texture_info));  /* ml677 */
 }
 
+/* madeira-bcd: layer-safe format (tools/patch-dxmt-layer-format.py). Any
+   other pixelFormat raises 'CAMetalLayerInvalid' and ends the app: a D3D9
+   R5G6B5 back buffer (Warcraft III) did. The present samples the back buffer,
+   so such a chain presents into a BGRA8Unorm layer. */
+static WMTPixelFormat
+madeira_layer_format(WMTPixelFormat format) {
+  switch ((uint32_t)ORIGINAL_FORMAT(format)) {
+  case WMTPixelFormatBGRA8Unorm:
+  case WMTPixelFormatBGRA8Unorm_sRGB:
+  case WMTPixelFormatRGBA16Float:
+  case WMTPixelFormatRGB10A2Unorm:
+  case WMTPixelFormatBGR10A2Unorm:
+  case WMTPixelFormatBGRA10_XR:
+  case WMTPixelFormatBGRA10_XR_sRGB:
+  case WMTPixelFormatBGR10_XR:
+  case WMTPixelFormatBGR10_XR_sRGB:
+    return format;
+  default:
+    break;
+  }
+  static std::atomic<uint32_t> logged{0};
+  if (logged.fetch_add(1, std::memory_order_relaxed) < 4)
+    WARN("[layer-format] madeira-bcd: back buffer format ", (uint32_t)format,
+         " is not a CAMetalLayer format; presenting into BGRA8Unorm");
+  return WMTPixelFormatBGRA8Unorm;
+}
+
 bool
 Presenter::changeLayerProperties(
     WMTPixelFormat format, WMTColorSpace colorspace, double width, double height, uint8_t sample_count
@@ -45,7 +73,7 @@ Presenter::changeLayerProperties(
   source_format_ = format;
   should_invalidated |= sample_count_ != sample_count;
   sample_count_ = sample_count;
-  layer_props_.pixel_format = Forget_sRGB(format);
+  layer_props_.pixel_format = madeira_layer_format(Forget_sRGB(format));
   layer_props_.drawable_height = height;
   layer_props_.drawable_width = width;
   colorspace_ = colorspace;
