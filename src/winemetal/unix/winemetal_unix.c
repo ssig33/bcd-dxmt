@@ -809,6 +809,9 @@ _MTLDevice_newBuffer(void *obj) {
   }
   id<MTLDevice> device = (id<MTLDevice>)params->device;
   struct WMTBufferInfo *info = params->info.ptr;
+#if TARGET_OS_IOS
+  const int suppliedMemory = info->memory.ptr != NULL;
+#endif
   id<MTLBuffer> buffer;
   if (info->memory.ptr) {
     buffer = [device newBufferWithBytesNoCopy:info->memory.ptr
@@ -819,6 +822,14 @@ _MTLDevice_newBuffer(void *obj) {
     buffer = [device newBufferWithLength:info->length options:madeira_cpu_cache_mode((MTLResourceOptions)info->options)];
     info->memory.ptr = [buffer storageMode] == MTLStorageModePrivate ? NULL : [buffer contents];
   }
+#if TARGET_OS_IOS
+  if (!buffer && info->length) {
+    static _Atomic unsigned reports;
+    if (atomic_fetch_add_explicit(&reports, 1, memory_order_relaxed) < 8)
+      fprintf(stderr, "[wmt-buffer] local allocation failed length=%llu options=0x%llx placed=%d\n",
+              (unsigned long long)info->length, (unsigned long long)info->options, suppliedMemory);
+  }
+#endif
   params->ret = (obj_handle_t)buffer;
   info->gpu_address = [buffer gpuAddress];
   if (wmt_stale_probe_on()) wmt_freed_set((uintptr_t)buffer, 0);   /* ml1156: a new buffer at a recycled address is alive */
@@ -5990,7 +6001,18 @@ _MTLBuffer_updateContents(void *obj) {
     }
     return STATUS_SUCCESS;
   }
-  memcpy((void *)((char *)[(id<MTLBuffer>)params->buffer contents] + params->offset), params->data.ptr, params->length);
+  id<MTLBuffer> local = (id<MTLBuffer>)params->buffer;
+  char *contents = [local contents];
+#if TARGET_OS_IOS
+  if (!contents && params->length) {
+    static _Atomic unsigned reports;
+    if (atomic_fetch_add_explicit(&reports, 1, memory_order_relaxed) < 8)
+      fprintf(stderr, "[wmt-buffer] local update unavailable buffer=%s storage=%lu capacity=%llu offset=%llu length=%llu\n",
+              local ? "no-CPU-mapping" : "missing", (unsigned long)[local storageMode], (unsigned long long)[local length],
+              (unsigned long long)params->offset, (unsigned long long)params->length);
+  }
+#endif
+  memcpy(contents + params->offset, params->data.ptr, params->length);
 #if !TARGET_OS_IOS
   /* Managed storage mode doesn't exist on iOS (unified memory). */
   if ([(id<MTLBuffer>)params->buffer storageMode] == MTLStorageModeManaged)
