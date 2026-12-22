@@ -93,6 +93,9 @@ extern void ios_frame_game_tick(void);
 extern void ios_frame_encode_present(int skipped);
 extern void ios_frame_drawable_wait(unsigned long long ns);
 extern void ios_frame_gpu(unsigned long long gpu_ns, unsigned long long inflight);
+/* madeira-bcd: [frame] GPU timeline (tools/patch-winemetal-gpu-span.py): the
+ * buffer's GPUStartTime/GPUEndTime, whose union is the GPU's busy time. */
+extern void ios_frame_gpu_span(double start_s, double end_s);
 extern void ios_frame_note_display(int panel_hz, int intent_hz, int mode);
 extern void ios_frame_limiter(unsigned long long ns);
 
@@ -604,6 +607,7 @@ _MTLCommandBuffer_commit(void *obj) {
       uint64_t depth = atomic_fetch_sub_explicit(&g_madeira_cmdbuf_inflight, 1, memory_order_relaxed);
       double span = buffer.GPUEndTime - buffer.GPUStartTime;
       ios_frame_gpu(buffer.GPUStartTime > 0.0 && span > 0.0 ? (unsigned long long)(span * 1e9) : 0, depth);
+      ios_frame_gpu_span(buffer.GPUStartTime, buffer.GPUEndTime);   /* madeira-bcd: [frame] GPU timeline */
     }];
   }
   if (atomic_load_explicit(&g_madeira_gpu_meter, memory_order_relaxed))
