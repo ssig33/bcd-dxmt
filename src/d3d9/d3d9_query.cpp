@@ -187,6 +187,7 @@ MTLD3D9Query::Issue(DWORD dwIssueFlags) {
     m_polls_since_issue = 0;
     m_last_pending_poll_ns = 0;
     m_poll_burst = 0;
+    m_lost_answered = false;   /* madeira-bcd d9-query-stuck-v1: a new result window */
     if (m_type == D3DQUERYTYPE_EVENT || m_type == D3DQUERYTYPE_OCCLUSION) {
       m_issue_ns =
           std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -232,6 +233,32 @@ MTLD3D9Query::noteCompletion() {
   m_issue_ns = 0;
 }
 
+/* madeira-bcd d9-query-stuck-v1 (round 624, Counter-Strike: Source W69RYK; tools/patch-dxmt-d9-query-stuck.py): the watchdog's
+ * decision, pure (tests/host/check-d9-query-stuck.py compiles it): a query that has ended, whose work has retired (the coherent seq
+ * is at or past its own) and that is still pending limit_ms after Issue(END). limit_ms 0: never. */
+/* d9-query-lost-test:begin */
+static bool
+madeira_d9_query_lost(bool ended, uint64_t event_seq, uint64_t coherent_seq, uint64_t issue_ns, uint64_t now_ns, uint32_t limit_ms) {
+  return limit_ms && ended && event_seq && issue_ns && coherent_seq >= event_seq && now_ns >= issue_ns &&
+         now_ns - issue_ns >= (uint64_t)limit_ms * 1000000ull;
+}
+/* d9-query-lost-test:end */
+
+/* DXMT_D9_QUERY_LOST_MS, read once: 100-60000 ms, anything else (unset, 0, a word) off. */
+static uint32_t
+madeira_d9_query_lost_ms() {
+  static const uint32_t ms = [] {
+    const char *v = std::getenv("DXMT_D9_QUERY_LOST_MS");
+    long n = v ? std::strtol(v, nullptr, 10) : 0;
+    uint32_t r = (n >= 100 && n <= 60000) ? (uint32_t)n : 0;
+    if (r)
+      Logger::warn(str::format("[d3d9-query-lost] madeira-bcd watchdog on: an occlusion query whose work retired ", r,
+                               " ms before without its result is answered as visible (DXMT_D9_QUERY_LOST_MS)"));
+    return r;
+  }();
+  return ms;
+}
+
 HRESULT STDMETHODCALLTYPE
 MTLD3D9Query::GetData(void *pData, DWORD dwSize, DWORD dwGetDataFlags) {
   D3D9_CENSUS(D3D9_CENSUS_MTLD3D9Query_GetData);
@@ -274,7 +301,58 @@ MTLD3D9Query::GetData(void *pData, DWORD dwSize, DWORD dwGetDataFlags) {
       noteCompletion();
       return hr;
     }
+    /* madeira-bcd d9-query-stuck-v1: the opt-in watchdog (madeira_d9_query_lost above); off unless the game's file sets the key */
+    if (m_type == D3DQUERYTYPE_OCCLUSION && madeira_d9_query_lost_ms()) {
+      bool lost = m_lost_answered && m_ended;
+      if (!lost) {
+        uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+        if (madeira_d9_query_lost(m_ended, m_event_seq, m_device->dxmtQueue().CoherentSeqId(), m_issue_ns, now,
+                                  madeira_d9_query_lost_ms())) {
+          static std::atomic<uint32_t> lost_said{0};
+          if (lost_said.fetch_add(1, std::memory_order_relaxed) < 16)
+            Logger::warn(str::format("[d3d9-query-lost] madeira-bcd an occlusion query pending ", (now - m_issue_ns) / 1000000,
+                                     " ms after Issue(END), its work retired (event_seq=", m_event_seq, ", ", m_polls_since_issue,
+                                     " polls), is answered as visible"));
+          m_lost_answered = true;
+          noteCompletion();
+          lost = true;
+        }
+      }
+      if (lost) {
+        if (pData && dwSize) {
+          uint64_t visible = 0x7fffffffull;
+          std::memcpy(pData, &visible, std::min<DWORD>(dwSize, sizeof(visible)));
+        }
+        census::queryPoll(true, false);
+        return D3D_OK;
+      }
+    }
     m_polls_since_issue++;
+    /* madeira-bcd d9-query-stuck-v1: a query still pending after 1,048,576 polls (a healthy one completes within 3-17) says once what it
+     * waits for; one compare a pending poll, 16 lines a process at most. */
+    if (m_polls_since_issue == 1048576u) {
+      static std::atomic<uint32_t> stuck_said{0};
+      if (stuck_said.fetch_add(1, std::memory_order_relaxed) < 16) {
+        auto &q = m_device->dxmtQueue();
+        uint64_t vb = 0, ve = 0, vi = 0, now = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::steady_clock::now().time_since_epoch())
+                                                    .count();
+        uint64_t current = q.CurrentSeqId(), coherent = q.CoherentSeqId();
+        if (m_visibility_query)
+          m_visibility_query->debugState(&vb, &ve, &vi);
+        const char *why = m_began && !m_ended          ? "building: Issue(END) never came"
+                          : coherent < m_event_seq      ? "the GPU is behind: coherent_seq < event_seq"
+                          : m_type == D3DQUERYTYPE_OCCLUSION ? "lost: the work it was issued behind has retired, the result never came"
+                                                              : "pending with its work retired";
+        Logger::warn(str::format("[d3d9-query-stuck] madeira-bcd type=", (unsigned)m_type, " began=", (int)m_began, " ended=",
+                                 (int)m_ended, " event_seq=", m_event_seq, " current_seq=", current, " coherent_seq=", coherent,
+                                 " vis=", m_visibility_query ? 1 : 0, " vis_begin=", vb, " vis_end=", ve, " vis_issued=", vi,
+                                 " polls=", m_polls_since_issue, " ms_since_issue=",
+                                 m_issue_ns && now >= m_issue_ns ? (now - m_issue_ns) / 1000000 : 0, " (", why, ")"));
+      }
+    }
     // ml1150: the old lifetime count penalized an asynchronous culling loop
     // after its third check, even if those checks were a frame apart. Keep
     // cooperative back-pressure for tight polling only. A 250us gap starts

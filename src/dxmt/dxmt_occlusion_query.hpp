@@ -144,6 +144,14 @@ public:
     seq_id_issued = seqId;
   }
 
+  /* madeira-bcd d9-query-stuck-v1 (round 624; tools/patch-dxmt-d9-query-stuck.py): the state [d3d9-query-stuck] prints. Reads only. */
+  void
+  debugState(uint64_t *begin, uint64_t *end, uint64_t *issued) const {
+    *begin = seq_id_begin;
+    *end = seq_id_end;
+    *issued = seq_id_issued;
+  }
+
   bool
   getValue(uint64_t *value) {
     if (seq_id_end <= seq_id_issued) {
