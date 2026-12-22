@@ -548,6 +548,9 @@ _MTLCommandQueue_commandBuffer(void *obj) {
  * buffer (the union, as DXMT's [gpu-perf] counts it). Off, nothing is attached.
  * Command buffers committed through the remote path (wmtr) are not counted. */
 static _Atomic uint64_t g_fgl_busy_ns;   /* madeira-bcd: frame generation, live control: the meter's busy time, readable without its lock */
+/* madeira-bcd: present-fx (tools/patch-winemetal-present-fx.py): presents noted on a command buffer and not yet made */
+static _Atomic int g_pfx_pending;
+static void madeira_pfx_after_commit(id<MTLCommandBuffer> cb);
 static _Atomic int g_madeira_gpu_meter;
 static os_unfair_lock g_gpu_meter_lock = OS_UNFAIR_LOCK_INIT;
 static double g_gpu_meter_busy_s, g_gpu_meter_last_end;
@@ -1458,6 +1461,8 @@ _MTLCommandBuffer_commit(void *obj) {
     madeira_gpu_meter_attach((id<MTLCommandBuffer>)params->handle);
   madeira_gs_track((id<MTLCommandBuffer>)params->handle);   /* madeira-bcd: gpu stall watch (gpu-stall-v1) */
   [(id<MTLCommandBuffer>)params->handle commit];
+  if (atomic_load_explicit(&g_pfx_pending, memory_order_relaxed))   /* madeira-bcd: present-fx: a stand-in was presented on a buffer; was it this one? */
+    madeira_pfx_after_commit((id<MTLCommandBuffer>)params->handle);
   madeira_gt_after_commit(params->handle);   /* madeira-bcd: gpu trace */
   return STATUS_SUCCESS;
 }
@@ -5091,6 +5096,49 @@ static id<MTLTexture> madeira_fg_tex(id<MTLDevice> dev, MTLPixelFormat f, NSUInt
   return [dev newTextureWithDescriptor:d];
 }
 
+/* madeira-bcd: present-fx (tools/patch-winemetal-present-fx.py). With MADEIRA_PRESENT_FX=1 winemetal enlarges the
+ * picture itself and frame generation works on the game's resolution; see the script for the whole arrangement.
+ * The "to the screen" rule follows Porthole's patch 0196, a command buffer of its own for every generated frame
+ * Porthole's patch 0189 (https://github.com/tylerkaska112/Porthole, GPL-3.0-or-later, copyright 2026 The Porthole
+ * authors), modified for BCD in November 2026. */
+struct madeira_pfx_layer;
+/* What the game's side holds in place of a drawable: a picture of the game's size. It answers the two questions the
+ * game's side asks a drawable (its texture; and, for frame generation, its layer). */
+@interface MadeiraPFXDrawable : NSObject {
+@public
+  id<MTLTexture> _texture;
+  CAMetalLayer *_layer;    /* not retained, like the layer handle the game's side presents with: a layer's last release belongs to the main thread */
+  struct madeira_pfx_layer *_entry;
+  int _slot, _token;       /* which picture of the layer's pool this is, and the mark it holds it with */
+  int _pending;            /* counted in g_pfx_pending */
+  int _mode;               /* how the game's side presented it: 0 = presentDrawable, 1 = presentDrawable:afterMinimumDuration: */
+  double _after;
+}
+- (id<MTLTexture>)texture;
+- (CAMetalLayer *)layer;
+@end
+static void madeira_pfx_slot_free(MadeiraPFXDrawable *px);
+@implementation MadeiraPFXDrawable
+- (id<MTLTexture>)texture { return _texture; }
+- (CAMetalLayer *)layer { return _layer; }
+- (void)dealloc {
+  if (_pending) atomic_fetch_sub_explicit(&g_pfx_pending, 1, memory_order_relaxed);
+  madeira_pfx_slot_free(self);
+  [_texture release];
+  [super dealloc];
+}
+@end
+static Class g_pfx_class;   /* set when the first stand-in is made: before that nothing can be one */
+static int madeira_pfx_proxy(id obj) {
+  return obj && g_pfx_class && object_getClass(obj) == g_pfx_class;
+}
+/* deferred: this thread is presenting a stand-in now (the present call must not note it again); committed: the frame
+ * generation path already committed the buffer it was given; pair_half: how long after now the real frame of a
+ * generated pair is due. */
+static __thread struct { int deferred, committed; double pair_half; } g_pfx_tls;
+static int madeira_pfx_emit(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, struct madeira_pfx_layer *e);
+static void madeira_pfx_finish_pair(id<MTLCommandBuffer> cb, MadeiraPFXDrawable *px);
+
 /* madeira-bcd: frame generation, live control: the set of the size before, kept as a spare. */
 static __typeof__(g_fg) g_fgl_spare;          /* only its textures, interpolator, w, h and fmt are used */
 static uint64_t g_fgl_spare_abs;
@@ -5297,7 +5345,8 @@ static int madeira_fg_present_inner0(id<MTLCommandBuffer> cb, id<CAMetalDrawable
   ni = g_fg.cur ^ 1;
   have_prev = g_fg.have_prev;
   /* madeira-bcd: frame generation, live control: a frame whose extra drawable is not free, or that the screen cannot show twice, goes out as it is */
-  int fgl_gen = !have_prev || madeira_fgl_may_generate((CAMetalLayer *)drawable.layer, 3, now);
+  int fgl_gen = !have_prev || madeira_fgl_may_generate((CAMetalLayer *)drawable.layer,
+                                                      madeira_pfx_proxy((id)drawable) ? 2 : 3, now);   /* madeira-bcd: present-fx: the game's own drawable is taken later */
   {
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:src toTexture:g_fg.hist[ni]];
@@ -5367,18 +5416,30 @@ static int madeira_fg_present_inner0(id<MTLCommandBuffer> cb, id<CAMetalDrawable
   }
   g_fg.cur = ni;
   g_fg.frames++;
-  if (!extra || extra.texture.width != g_fg.w || extra.texture.height != g_fg.h) {
+  if (!extra || (!madeira_pfx_proxy((id)drawable) &&   /* madeira-bcd: present-fx: a generated frame is enlarged into its drawable */
+                 (extra.texture.width != g_fg.w || extra.texture.height != g_fg.h))) {
     if (madeira_fgl_measuring()) g_fgl.measured++; else g_fg.no_drawable++;   /* madeira-bcd: frame generation, live control */
     return 0;   /* the caller presents the real frame as usual */
   }
-  {
+  if (madeira_pfx_proxy((id)drawable)) {   /* madeira-bcd: present-fx: enlarged like the game's own frames */
+    if (!madeira_pfx_emit(cb, g_fg.out, extra.texture, ((MadeiraPFXDrawable *)drawable)->_entry)) {
+      g_fg.no_drawable++;
+      return 0;
+    }
+  } else {
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:g_fg.out toTexture:extra.texture];
     [blit endEncoding];
   }
+  if (madeira_pfx_proxy((id)drawable)) {   /* madeira-bcd: present-fx: the real frame follows from a buffer of its own (madeira_pfx_finish_pair) */
+    madeira_fgl_track(extra);
+    [cb presentDrawable:extra];
+    g_pfx_tls.pair_half = g_fg.dt * 0.5;
+  } else {
   madeira_fgl_track(extra); madeira_fgl_track(drawable);   /* madeira-bcd: frame generation, live control: both are on their way to the screen */
   [cb presentDrawable:extra];
   [cb presentDrawable:drawable atTime:CACurrentMediaTime() + g_fg.dt * 0.5];
+  }
   g_fg.generated++;
   if (g_fg.generated == 1 || (g_fg.generated % 600) == 0)
     dprintf(STDERR_FILENO, "[framegen] %llu generated / %llu frames (no drawable %llu), game frame %.1f ms\n",
@@ -5441,7 +5502,8 @@ static int madeira_fg_present_inner(id<MTLCommandBuffer> cb, id<CAMetalDrawable>
   madeira_fgl_spare_expire(now);
   if (madeira_fgl_guard_paused(now)) {
     g_fgl.skip_guard++;
-  } else if (atomic_load_explicit(&g_fgl_want, memory_order_relaxed) == 1 && ((CAMetalLayer *)drawable.layer).framebufferOnly) {
+  } else if (!madeira_pfx_proxy((id)drawable) &&   /* madeira-bcd: present-fx: a stand-in's picture can always be read */
+             atomic_load_explicit(&g_fgl_want, memory_order_relaxed) == 1 && ((CAMetalLayer *)drawable.layer).framebufferOnly) {
     /* switched on from the menu on a layer whose drawables cannot be read: ask for readable ones (on the main
      * thread, where layer properties are set) and let this frame through */
     if (!(g_fgl.fbo_asked++ % 120)) {
@@ -5451,6 +5513,9 @@ static int madeira_fg_present_inner(id<MTLCommandBuffer> cb, id<CAMetalDrawable>
   } else {
     r = madeira_fg_present_inner0(cb, drawable);
   }
+  if (madeira_pfx_proxy((id)drawable)) {   /* madeira-bcd: present-fx: the real frame of a generated pair; a frame let through is counted when it gets its drawable */
+    if (r) madeira_pfx_finish_pair(cb, (MadeiraPFXDrawable *)drawable);
+  } else
   if (!r) madeira_fgl_track((id<MTLDrawable>)drawable);
   madeira_fgl_report(now);
   return r;
@@ -5535,6 +5600,517 @@ static void madeira_fgl_idle(void) {
   pthread_mutex_unlock(&g_fg_mu);
 }
 
+/* madeira-bcd: present-fx: the layers, their pictures, the scaler and the presents. */
+/* pfx-pure-begin: plain C (tests/host/check-present-fx.py compiles these on the host) */
+/* The size a picture of w x h is enlarged to. mode 1: by milli / 1000 (1.1 to 2; even sizes, as bcd.cfg's
+ * metalfx-upscale makes them). mode 2, "to the screen": by the smaller of screen / picture in both directions, at
+ * most 2, and not at all under 1.1 (a game that already draws about as large as the screen is left alone). The
+ * screen's long side goes with the picture's long side. Nothing over 8192. Anything else: w x h itself. */
+static void madeira_pfx_target(int mode, int milli, unsigned screen_long, unsigned screen_short, unsigned w, unsigned h,
+                               unsigned *ow, unsigned *oh) {
+  double f;
+  unsigned uw, uh;
+  *ow = w; *oh = h;
+  if (!w || !h) return;
+  if (mode == 1) {
+    f = milli / 1000.0;
+  } else if (mode == 2 && screen_long && screen_short) {
+    double sw = w >= h ? screen_long : screen_short, sh = w >= h ? screen_short : screen_long;
+    double fx = sw / (double)w, fy = sh / (double)h;
+    f = fx < fy ? fx : fy;
+  } else {
+    return;
+  }
+  if (f > 2.0) f = 2.0;
+  if (!(f >= 1.1)) return;
+  uw = ((unsigned)(w * f + 0.5)) & ~1u;
+  uh = ((unsigned)(h * f + 0.5)) & ~1u;
+  if (uw > 8192 || uh > 8192 || uw <= w || uh <= h) return;
+  *ow = uw; *oh = uh;
+}
+/* MADEIRA_PFX_UPSCALE: "" or "off" = none, "fit" = to the screen, a number from 1.1 to 2 = that factor.
+ * Returns the mode (0, 1, 2); *milli is the factor times 1000 for mode 1. */
+static int madeira_pfx_parse(const char *text, int *milli) {
+  double f;
+  *milli = 0;
+  if (!text || !*text) return 0;
+  if (!strcmp(text, "fit")) return 2;
+  f = atof(text);
+  if (!(f >= 1.1)) return 0;
+  if (f > 2.0) f = 2.0;
+  *milli = (int)(f * 1000.0 + 0.5);
+  return 1;
+}
+/* pfx-pure-end */
+
+static _Atomic int g_pfx_up_mode = -1;        /* 0 none, 1 a factor, 2 to the screen; -1 until MADEIRA_PFX_UPSCALE is read */
+static _Atomic int g_pfx_up_milli, g_pfx_screen_long, g_pfx_screen_short;
+static _Atomic int g_pfx_broken;              /* gave up for this session: every layer presents as without present-fx */
+static _Atomic int g_pfx_force;               /* something else needs the game-size picture (another frame generator) */
+static _Atomic int g_pfx_strikes, g_pfx_token_next;
+static _Atomic unsigned long long g_pfx_frames, g_pfx_scaled, g_pfx_copied, g_pfx_bilinear, g_pfx_dropped;
+static pthread_mutex_t g_pfx_mu = PTHREAD_MUTEX_INITIALIZER;   /* the pictures, scalers and pipelines below; never waited on for long */
+static char g_pfx_key;
+
+#define MADEIRA_PFX_LAYERS 8
+#define MADEIRA_PFX_PICTURES 3
+struct madeira_pfx_layer {
+  _Atomic(void *) key;                        /* the CAMetalLayer; compared, never dereferenced */
+  id weak;                                    /* the same layer, through objc_storeWeak */
+  _Atomic unsigned vw, vh;                    /* the drawable size the game's side asked for */
+  _Atomic unsigned rw, rh;                    /* the size the real layer was last given */
+  _Atomic int kind;                           /* how the last frame got into its drawable: 0 copy, 1 MetalFX, 2 bilinear */
+  _Atomic int v_busy[MADEIRA_PFX_PICTURES];   /* 0 = free, else the mark of the stand-in that holds it */
+  /* under g_pfx_mu: */
+  id<MTLTexture> v[MADEIRA_PFX_PICTURES];
+  unsigned v_w, v_h;
+  MTLPixelFormat v_fmt;
+  id scaler;                                  /* id<MTLFXSpatialScaler> */
+  id<MTLTexture> up;
+  unsigned s_iw, s_ih, s_ow, s_oh, s_failed;
+  MTLPixelFormat s_ifmt, s_ofmt;
+};
+static struct madeira_pfx_layer g_pfx_layers[MADEIRA_PFX_LAYERS];
+
+static int madeira_pfx_on(void) {
+  return madeira_fgl_mode() && !wmtr_enabled() && !atomic_load_explicit(&g_pfx_broken, memory_order_relaxed);
+}
+static void madeira_pfx_up_init(void) {
+  int expect = -1, milli = 0, mode;
+  if (atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed) >= 0) return;
+  mode = madeira_pfx_parse(getenv("MADEIRA_PFX_UPSCALE"), &milli);
+  if (mode == 1) atomic_store_explicit(&g_pfx_up_milli, milli, memory_order_relaxed);
+  if (atomic_compare_exchange_strong(&g_pfx_up_mode, &expect, mode))   /* a choice the menu made first stays */
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd on (MADEIRA_PRESENT_FX): upscaling %s%s (MADEIRA_PFX_UPSCALE), screen %dx%d\n",
+            mode == 2 ? "to the screen" : mode == 1 ? "by a factor of " : "off", mode == 1 ? getenv("MADEIRA_PFX_UPSCALE") : "",
+            atomic_load_explicit(&g_pfx_screen_long, memory_order_relaxed), atomic_load_explicit(&g_pfx_screen_short, memory_order_relaxed));
+}
+
+/* The app, when a session has ended (BCDPresentFXLive.sessionEnded; no present runs then): the next session reads its own
+ * MADEIRA_PFX_UPSCALE and tries present-fx again if this one gave up. One session per app run, the default: nothing reads them later. */
+void madeira_pfx_session_reset(void) {
+  atomic_store_explicit(&g_pfx_up_mode, -1, memory_order_relaxed);
+  atomic_store_explicit(&g_pfx_broken, 0, memory_order_relaxed);
+}
+
+/* The app: the screen's size in pixels (either order). Stored only; read by the "to the screen" rule. */
+void madeira_pfx_set_screen(int a, int b) {
+  atomic_store_explicit(&g_pfx_screen_long, a > b ? a : b, memory_order_relaxed);
+  atomic_store_explicit(&g_pfx_screen_short, a > b ? b : a, memory_order_relaxed);
+}
+/* The app's upscaling choice, at any time: mode 0 none, 1 a factor (milli = factor * 1000, 1100 to 2000), 2 to the
+ * screen. The next frame of each layer follows it. Stored only (it does nothing in a session without present-fx). */
+void madeira_pfx_set_upscale(int mode, int milli) {
+  if (mode == 1) {
+    if (milli < 1100) mode = 0;
+    else atomic_store_explicit(&g_pfx_up_milli, milli > 2000 ? 2000 : milli, memory_order_relaxed);
+  } else if (mode != 2) {
+    mode = 0;
+  }
+  if (atomic_exchange_explicit(&g_pfx_up_mode, mode, memory_order_relaxed) != mode || mode == 1)
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd upscaling from the app: %s (factor %.3f)\n",
+            mode == 2 ? "to the screen" : mode == 1 ? "a factor" : "off", mode == 1 ? atomic_load_explicit(&g_pfx_up_milli, memory_order_relaxed) / 1000.0 : 1.0);
+}
+/* For the menu: the largest layer's sizes (what the game draws, what is shown) and how the last frame got there
+ * (0 a copy, 1 MetalFX, 2 bilinear). Returns the mode in force (0, 1, 2), or -1 before any layer was set up. */
+int madeira_pfx_status(int *game_w, int *game_h, int *shown_w, int *shown_h, int *kind) {
+  struct madeira_pfx_layer *best = NULL;
+  int i, mode = atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed);
+  for (i = 0; i < MADEIRA_PFX_LAYERS; i++) {
+    struct madeira_pfx_layer *e = &g_pfx_layers[i];
+    if (atomic_load_explicit(&e->key, memory_order_relaxed) &&
+        (!best || (uint64_t)e->vw * e->vh > (uint64_t)best->vw * best->vh))
+      best = e;
+  }
+  if (game_w) *game_w = best ? (int)best->vw : 0;
+  if (game_h) *game_h = best ? (int)best->vh : 0;
+  if (shown_w) *shown_w = best ? (int)best->rw : 0;
+  if (shown_h) *shown_h = best ? (int)best->rh : 0;
+  if (kind) *kind = best ? atomic_load_explicit(&best->kind, memory_order_relaxed) : 0;
+  return best ? (mode < 0 ? 0 : mode) : -1;
+}
+
+static struct madeira_pfx_layer *madeira_pfx_entry(CAMetalLayer *layer, int create) {
+  int i;
+  for (i = 0; i < MADEIRA_PFX_LAYERS; i++)
+    if (atomic_load_explicit(&g_pfx_layers[i].key, memory_order_acquire) == (void *)layer) return &g_pfx_layers[i];
+  if (!create) return NULL;
+  for (i = 0; i < MADEIRA_PFX_LAYERS; i++) {
+    void *expect = NULL;
+    if (atomic_compare_exchange_strong(&g_pfx_layers[i].key, &expect, (void *)layer) || expect == (void *)layer)
+      return &g_pfx_layers[i];
+  }
+  return NULL;   /* more layers than slots: this one presents as without present-fx */
+}
+static void madeira_pfx_want_size(struct madeira_pfx_layer *e, unsigned *ow, unsigned *oh) {
+  int mode = atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed);
+  madeira_pfx_target(mode < 0 ? 0 : mode, atomic_load_explicit(&g_pfx_up_milli, memory_order_relaxed),
+                     (unsigned)atomic_load_explicit(&g_pfx_screen_long, memory_order_relaxed),
+                     (unsigned)atomic_load_explicit(&g_pfx_screen_short, memory_order_relaxed),
+                     atomic_load_explicit(&e->vw, memory_order_relaxed), atomic_load_explicit(&e->vh, memory_order_relaxed), ow, oh);
+}
+/* MetalLayer_setProps, on the main thread: the size the real layer gets for the size the game's side asked for. */
+static CGSize madeira_pfx_layer_size(CAMetalLayer *layer, double w, double h) {
+  struct madeira_pfx_layer *e;
+  unsigned ow, oh;
+  if (!madeira_pfx_on() || !layer || !(w >= 1.0) || !(h >= 1.0) || w > 16384.0 || h > 16384.0) return CGSizeMake(w, h);
+  e = madeira_pfx_entry(layer, 1);
+  if (!e) return CGSizeMake(w, h);
+  madeira_pfx_up_init();
+  objc_storeWeak(&e->weak, layer);
+  atomic_store_explicit(&e->vw, (unsigned)w, memory_order_relaxed);
+  atomic_store_explicit(&e->vh, (unsigned)h, memory_order_relaxed);
+  madeira_pfx_want_size(e, &ow, &oh);
+  if (ow != atomic_load_explicit(&e->rw, memory_order_relaxed) || oh != atomic_load_explicit(&e->rh, memory_order_relaxed))
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd layer %p: the game draws %ux%u, the screen gets %ux%u\n", (void *)layer,
+            (unsigned)w, (unsigned)h, ow, oh);
+  atomic_store_explicit(&e->rw, ow, memory_order_relaxed);
+  atomic_store_explicit(&e->rh, oh, memory_order_relaxed);
+  return CGSizeMake(ow, oh);
+}
+/* MetalLayer_getProps: the game's side reads back the size it asked for, not the enlarged one. */
+static void madeira_pfx_virtual_size(CAMetalLayer *layer, double *w, double *h) {
+  struct madeira_pfx_layer *e;
+  unsigned vw, vh;
+  if (!madeira_pfx_on()) return;
+  e = madeira_pfx_entry(layer, 0);
+  if (!e) return;
+  vw = atomic_load_explicit(&e->vw, memory_order_relaxed);
+  vh = atomic_load_explicit(&e->vh, memory_order_relaxed);
+  if (vw && vh) { *w = vw; *h = vh; }
+}
+
+static void madeira_pfx_slot_free(MadeiraPFXDrawable *px) {
+  int token = px->_token;
+  if (px->_entry && px->_slot >= 0 && token)
+    atomic_compare_exchange_strong(&px->_entry->v_busy[px->_slot], &token, 0);
+  px->_token = 0;
+}
+/* A short, bounded wait for the lock: a thread killed with its process can leave it held. */
+static int madeira_pfx_lock(void) {
+  int i;
+  for (i = 0; i < 40; i++) {
+    if (!pthread_mutex_trylock(&g_pfx_mu)) { atomic_store_explicit(&g_pfx_strikes, 0, memory_order_relaxed); return 1; }
+    usleep(500);
+  }
+  if (atomic_fetch_add_explicit(&g_pfx_strikes, 1, memory_order_relaxed) + 1 >= 20 &&
+      !atomic_exchange_explicit(&g_pfx_broken, 1, memory_order_relaxed)) {
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd its lock was not free 20 frames in a row: present-fx is off for the rest of this "
+                           "session and every layer goes back to the size the game asked for\n");
+    for (i = 0; i < MADEIRA_PFX_LAYERS; i++) {
+      struct madeira_pfx_layer *e = &g_pfx_layers[i];
+      unsigned vw = atomic_load_explicit(&e->vw, memory_order_relaxed), vh = atomic_load_explicit(&e->vh, memory_order_relaxed);
+      @autoreleasepool {
+        CAMetalLayer *layer = atomic_load_explicit(&e->key, memory_order_relaxed) ? objc_loadWeak(&e->weak) : nil;
+        if (layer && vw && vh) dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = CGSizeMake(vw, vh); });
+      }
+    }
+  }
+  return 0;
+}
+static id<MTLTexture> madeira_pfx_texture(id<MTLDevice> dev, MTLPixelFormat fmt, NSUInteger w, NSUInteger h, MTLTextureUsage usage) {
+  MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:w height:h mipmapped:NO];
+  d.usage = usage;
+  d.storageMode = MTLStorageModePrivate;
+  return [dev newTextureWithDescriptor:d];
+}
+
+/* MetalLayer_nextDrawable. 1 = *out is a stand-in for the game's side; 0 = nothing to do for this layer now, take the
+ * layer's own drawable as without present-fx; -1 = no picture could be had while the layer is enlarged: no drawable
+ * this time (the game's side drops the frame, as it does in the uncapped mode's skips). */
+static int madeira_pfx_next(CAMetalLayer *layer, id *out) {
+  struct madeira_pfx_layer *e = madeira_pfx_entry(layer, 0);
+  unsigned vw, vh, ow, oh;
+  int slot = -1, token = 0, i, enlarged;
+  id<MTLTexture> tex = nil;
+  MTLPixelFormat fmt;
+  MadeiraPFXDrawable *px;
+  if (!e) return 0;
+  vw = atomic_load_explicit(&e->vw, memory_order_relaxed);
+  vh = atomic_load_explicit(&e->vh, memory_order_relaxed);
+  if (!vw || !vh) return 0;
+  madeira_pfx_up_init();
+  madeira_pfx_want_size(e, &ow, &oh);
+  if (ow != atomic_load_explicit(&e->rw, memory_order_relaxed) || oh != atomic_load_explicit(&e->rh, memory_order_relaxed)) {
+    /* the choice changed while the game runs: the real layer follows, on the main thread */
+    atomic_store_explicit(&e->rw, ow, memory_order_relaxed);
+    atomic_store_explicit(&e->rh, oh, memory_order_relaxed);
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd layer %p: the game draws %ux%u, the screen now gets %ux%u\n", (void *)layer, vw, vh, ow, oh);
+    dispatch_async(dispatch_get_main_queue(), ^{ layer.drawableSize = CGSizeMake(ow, oh); });
+  }
+  {
+    CGSize now = layer.drawableSize;
+    enlarged = (unsigned)now.width != vw || (unsigned)now.height != vh;   /* also for a frame or two after "off" */
+  }
+  if (!enlarged && ow == vw && oh == vh && !madeira_fg_enabled() && !atomic_load_explicit(&g_pfx_force, memory_order_relaxed))
+    return 0;
+  if (pthread_mutex_trylock(&g_pfx_mu)) return enlarged ? -1 : 0;
+  fmt = layer.pixelFormat;
+  if (e->v_w != vw || e->v_h != vh || e->v_fmt != fmt) {
+    for (i = 0; i < MADEIRA_PFX_PICTURES; i++) { [e->v[i] release]; e->v[i] = nil; }   /* a stand-in still out keeps its own reference */
+    e->v_w = vw; e->v_h = vh; e->v_fmt = fmt;
+  }
+  for (i = 0; i < MADEIRA_PFX_PICTURES && slot < 0; i++)
+    if (!atomic_load_explicit(&e->v_busy[i], memory_order_relaxed)) slot = i;
+  if (slot >= 0) {
+    if (!e->v[slot] && layer.device)
+      e->v[slot] = madeira_pfx_texture(layer.device, fmt, vw, vh, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    tex = [e->v[slot] retain];
+    if (tex) {
+      token = atomic_fetch_add_explicit(&g_pfx_token_next, 1, memory_order_relaxed) + 1;
+      if (!token) token = atomic_fetch_add_explicit(&g_pfx_token_next, 1, memory_order_relaxed) + 1;
+      atomic_store_explicit(&e->v_busy[slot], token, memory_order_relaxed);
+    }
+  }
+  pthread_mutex_unlock(&g_pfx_mu);
+  if (!tex) return enlarged ? -1 : 0;
+  px = [[[MadeiraPFXDrawable alloc] init] autorelease];
+  px->_texture = tex;
+  px->_layer = layer;
+  px->_entry = e;
+  px->_slot = slot;
+  px->_token = token;
+  if (!g_pfx_class) g_pfx_class = object_getClass(px);
+  *out = px;
+  return 1;
+}
+
+static const char *g_pfx_msl =
+  "#include <metal_stdlib>\n"
+  "using namespace metal;\n"
+  "struct PfxOut { float4 pos [[position]]; float2 uv; };\n"
+  "vertex PfxOut pfx_vs(uint vid [[vertex_id]]) {\n"
+  "  PfxOut o; float2 p = float2((vid << 1) & 2, vid & 2);\n"
+  "  o.pos = float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0); o.uv = p; return o;\n"
+  "}\n"
+  "fragment float4 pfx_fs(PfxOut in [[stage_in]], texture2d<float> t [[texture(0)]]) {\n"
+  "  constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+  "  return t.sample(s, in.uv);\n"
+  "}\n";
+static struct { id<MTLRenderPipelineState> pso[2]; MTLPixelFormat fmt[2]; id<MTLLibrary> lib; int dead, next; } g_pfx_bil;
+/* The plain bilinear pass for a pair of sizes MetalFX cannot do (called with g_pfx_mu held). */
+static id<MTLRenderPipelineState> madeira_pfx_bilinear(id<MTLDevice> dev, MTLPixelFormat fmt) {
+  NSError *err = nil;
+  MTLRenderPipelineDescriptor *d;
+  id<MTLFunction> vs, fs;
+  id<MTLRenderPipelineState> pso;
+  int i;
+  for (i = 0; i < 2; i++)
+    if (g_pfx_bil.pso[i] && g_pfx_bil.fmt[i] == fmt) return g_pfx_bil.pso[i];
+  if (g_pfx_bil.dead) return nil;
+  if (!g_pfx_bil.lib) {
+    g_pfx_bil.lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:g_pfx_msl] options:nil error:&err];
+    if (!g_pfx_bil.lib) {
+      dprintf(STDERR_FILENO, "[present-fx] madeira-bcd the bilinear pass did not compile: %s\n", err ? err.description.UTF8String : "?");
+      g_pfx_bil.dead = 1;
+      return nil;
+    }
+  }
+  vs = [g_pfx_bil.lib newFunctionWithName:@"pfx_vs"];
+  fs = [g_pfx_bil.lib newFunctionWithName:@"pfx_fs"];
+  d = [[MTLRenderPipelineDescriptor alloc] init];
+  d.vertexFunction = vs;
+  d.fragmentFunction = fs;
+  d.colorAttachments[0].pixelFormat = fmt;
+  pso = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+  [d release]; [vs release]; [fs release];
+  if (!pso) {
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd no bilinear pipeline for format %lu: %s\n", (unsigned long)fmt,
+            err ? err.description.UTF8String : "?");
+    return nil;
+  }
+  i = g_pfx_bil.next++ & 1;
+  [g_pfx_bil.pso[i] release];
+  g_pfx_bil.pso[i] = pso;
+  g_pfx_bil.fmt[i] = fmt;
+  return pso;
+}
+/* MetalFX's spatial scaler for this layer's pair of sizes, or nil (called with g_pfx_mu held). */
+static id madeira_pfx_scaler(struct madeira_pfx_layer *e, id<MTLDevice> dev, id<MTLTexture> src, id<MTLTexture> dst) {
+  unsigned iw = (unsigned)src.width, ih = (unsigned)src.height, ow = (unsigned)dst.width, oh = (unsigned)dst.height;
+  MTLFXSpatialScalerDescriptor *desc;
+  id<MTLFXSpatialScaler> s;
+  if (e->s_iw == iw && e->s_ih == ih && e->s_ow == ow && e->s_oh == oh && e->s_ifmt == src.pixelFormat && e->s_ofmt == dst.pixelFormat)
+    return e->s_failed ? nil : e->scaler;
+  [e->scaler release]; e->scaler = nil;
+  [e->up release]; e->up = nil;
+  e->s_iw = iw; e->s_ih = ih; e->s_ow = ow; e->s_oh = oh; e->s_ifmt = src.pixelFormat; e->s_ofmt = dst.pixelFormat;
+  e->s_failed = 1;
+  if (![MTLFXSpatialScalerDescriptor supportsDevice:dev]) {
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd this GPU has no MetalFX spatial scaler: %ux%u -> %ux%u with a bilinear pass\n", iw, ih, ow, oh);
+    return nil;
+  }
+  desc = [[MTLFXSpatialScalerDescriptor alloc] init];
+  desc.colorTextureFormat = src.pixelFormat;
+  desc.outputTextureFormat = dst.pixelFormat;
+  desc.inputWidth = iw; desc.inputHeight = ih;
+  desc.outputWidth = ow; desc.outputHeight = oh;
+  s = [desc newSpatialScalerWithDevice:dev];
+  [desc release];
+  if (s) e->up = madeira_pfx_texture(dev, dst.pixelFormat, ow, oh, s.outputTextureUsage | MTLTextureUsageShaderRead);
+  if (!s || !e->up) {
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd no MetalFX scaler for %ux%u (format %lu) -> %ux%u (format %lu): a bilinear pass instead\n",
+            iw, ih, (unsigned long)src.pixelFormat, ow, oh, (unsigned long)dst.pixelFormat);
+    [s release];
+    [e->up release]; e->up = nil;
+    return nil;
+  }
+  e->scaler = s;
+  e->s_failed = 0;
+  dprintf(STDERR_FILENO, "[present-fx] madeira-bcd MetalFX spatial scaler ready: %ux%u -> %ux%u (format %lu)\n", iw, ih, ow, oh,
+          (unsigned long)dst.pixelFormat);
+  return s;
+}
+/* src (the game's picture, or a generated one of the same size and format) into a drawable's texture: a copy when the
+ * sizes and formats match, MetalFX's spatial scaler when the drawable has the size the layer was asked to have and is
+ * larger, a bilinear pass otherwise. 1 = encoded, 0 = not (nothing may be presented then). */
+static int madeira_pfx_emit(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, struct madeira_pfx_layer *e) {
+  NSUInteger iw, ih, ow, oh;
+  int kind = 0;
+  if (!cb || !src || !dst) return 0;
+  iw = src.width; ih = src.height; ow = dst.width; oh = dst.height;
+  if (iw == ow && ih == oh && src.pixelFormat == dst.pixelFormat) {
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:src toTexture:dst];
+    [blit endEncoding];
+    atomic_fetch_add_explicit(&g_pfx_copied, 1, memory_order_relaxed);
+    if (e) atomic_store_explicit(&e->kind, 0, memory_order_relaxed);
+    return 1;
+  }
+  if (!madeira_pfx_lock()) return 0;
+  {
+    id<MTLDevice> dev = src.device;
+    id<MTLFXSpatialScaler> scaler = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    if (e && ow >= iw && oh >= ih && ow == atomic_load_explicit(&e->rw, memory_order_relaxed) &&
+        oh == atomic_load_explicit(&e->rh, memory_order_relaxed))
+      scaler = (id<MTLFXSpatialScaler>)madeira_pfx_scaler(e, dev, src, dst);
+    if (scaler) {
+      id<MTLBlitCommandEncoder> blit;
+      scaler.colorTexture = src;
+      scaler.outputTexture = e->up;
+      scaler.fence = nil;
+      [scaler encodeToCommandBuffer:cb];
+      blit = [cb blitCommandEncoder];
+      [blit copyFromTexture:e->up toTexture:dst];
+      [blit endEncoding];
+      kind = 1;
+    } else if ((pso = madeira_pfx_bilinear(dev, dst.pixelFormat))) {
+      MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+      id<MTLRenderCommandEncoder> enc;
+      rp.colorAttachments[0].texture = dst;
+      rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      enc = [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pso];
+      [enc setFragmentTexture:src atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      kind = 2;
+    }
+  }
+  pthread_mutex_unlock(&g_pfx_mu);
+  if (!kind) return 0;
+  atomic_fetch_add_explicit(kind == 1 ? &g_pfx_scaled : &g_pfx_bilinear, 1, memory_order_relaxed);
+  if (e) atomic_store_explicit(&e->kind, kind, memory_order_relaxed);
+  return 1;
+}
+
+static void madeira_pfx_commit(id<MTLCommandBuffer> cb) {
+  struct unixcall_generic_obj_noret c;
+  memset(&c, 0, sizeof c);
+  c.handle = (obj_handle_t)cb;
+  _MTLCommandBuffer_commit(&c);   /* the same hooks as every other command buffer */
+}
+/* A real drawable for the stand-in's picture, just now, with the picture encoded into it on cb. nil = none (the
+ * frame is dropped). */
+static id<CAMetalDrawable> madeira_pfx_resolve(id<MTLCommandBuffer> cb, MadeiraPFXDrawable *px) {
+  struct timespec t0, t1;
+  id<CAMetalDrawable> d;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  d = [px->_layer nextDrawable];
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  if (madeira_frame_hooks_on())
+    ios_frame_drawable_wait((unsigned long long)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
+  if (!d || !madeira_pfx_emit(cb, px->_texture, d.texture, px->_entry)) {
+    unsigned long long n = atomic_fetch_add_explicit(&g_pfx_dropped, 1, memory_order_relaxed) + 1;
+    if (n <= 4 || (n % 256) == 0)
+      dprintf(STDERR_FILENO, "[present-fx] madeira-bcd a frame was dropped: %s (%llu so far)\n",
+              d ? "its picture could not be put into the drawable" : "the layer gave no drawable", n);
+    return nil;
+  }
+  /* frame generation counts the frames on their way to the screen of the layer it follows */
+  if (madeira_fg_enabled() && (void *)px->_layer == __atomic_load_n(&g_fg_layer, __ATOMIC_ACQUIRE))
+    madeira_fgl_track(d);
+  return d;
+}
+/* Frame generation made and presented its frame on cb (see madeira_fg_present_inner0): that buffer goes first, then
+ * the real frame from a buffer of its own, half a game frame later. */
+static void madeira_pfx_finish_pair(id<MTLCommandBuffer> cb, MadeiraPFXDrawable *px) {
+  id<MTLCommandBuffer> real;
+  id<CAMetalDrawable> d;
+  madeira_pfx_commit(cb);
+  g_pfx_tls.committed = 1;
+  real = [cb.commandQueue commandBuffer];
+  if (!real) return;
+  d = madeira_pfx_resolve(real, px);
+  if (d) [real presentDrawable:d atTime:CACurrentMediaTime() + g_pfx_tls.pair_half];
+  madeira_pfx_commit(real);
+}
+static NTSTATUS _MTLCommandBuffer_presentDrawable(void *obj);
+/* MTLCommandBuffer_presentDrawable with a stand-in: noted on the buffer, presented when the buffer is committed. */
+static void madeira_pfx_defer(id<MTLCommandBuffer> cb, MadeiraPFXDrawable *px, int mode, double after) {
+  px->_mode = mode;
+  px->_after = after;
+  if (!px->_pending) {
+    px->_pending = 1;
+    atomic_fetch_add_explicit(&g_pfx_pending, 1, memory_order_relaxed);
+  }
+  objc_setAssociatedObject(cb, &g_pfx_key, px, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+/* MTLCommandBuffer_commit: the game's buffer is on its way; now its picture is presented from a buffer of ours on
+ * the same queue, through the present call's own code (limits, hooks, frame generation). */
+static void madeira_pfx_after_commit(id<MTLCommandBuffer> cb) {
+  MadeiraPFXDrawable *px = objc_getAssociatedObject(cb, &g_pfx_key);
+  unsigned long long n;
+  if (!px) return;
+  [px retain];
+  objc_setAssociatedObject(cb, &g_pfx_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  if (px->_pending) {
+    px->_pending = 0;
+    atomic_fetch_sub_explicit(&g_pfx_pending, 1, memory_order_relaxed);
+  }
+  @autoreleasepool {
+    id<MTLCommandBuffer> out = [cb.commandQueue commandBuffer];
+    if (out && px->_mode == 1) {
+      id<CAMetalDrawable> d = madeira_pfx_resolve(out, px);
+      if (d) {
+        madeira_log_present_cadence("presentDrawableAfterMinDuration", px->_after);
+        [out presentDrawable:d afterMinimumDuration:px->_after];
+      }
+      madeira_pfx_commit(out);
+    } else if (out) {
+      struct unixcall_generic_obj_obj_noret p;
+      memset(&p, 0, sizeof p);
+      p.handle = (obj_handle_t)out;
+      p.arg = (obj_handle_t)px;
+      g_pfx_tls.deferred = 1;
+      g_pfx_tls.committed = 0;
+      _MTLCommandBuffer_presentDrawable(&p);
+      g_pfx_tls.deferred = 0;
+      if (!g_pfx_tls.committed) madeira_pfx_commit(out);
+    }
+  }
+  madeira_pfx_slot_free(px);
+  [px release];
+  n = atomic_fetch_add_explicit(&g_pfx_frames, 1, memory_order_relaxed) + 1;
+  if (n == 1 || (n % 1800) == 0)
+    dprintf(STDERR_FILENO, "[present-fx] madeira-bcd %llu frames: %llu enlarged by MetalFX, %llu copied, %llu bilinear, %llu dropped "
+                           "(generated frames included)\n", n, atomic_load_explicit(&g_pfx_scaled, memory_order_relaxed),
+            atomic_load_explicit(&g_pfx_copied, memory_order_relaxed), atomic_load_explicit(&g_pfx_bilinear, memory_order_relaxed),
+            atomic_load_explicit(&g_pfx_dropped, memory_order_relaxed));
+}
+
 static NTSTATUS
 _MTLCommandBuffer_presentDrawable(void *obj) {
   struct unixcall_generic_obj_obj_noret *params = obj;
@@ -5543,6 +6119,10 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
      * pool leaks one a frame and acquisition eventually blocks forever. */
     struct rm_present a = { params->handle, params->arg };
     wmtr_call(RM_OP_PRESENT_DRAWABLE, &a, sizeof a, 0, 0, 0);
+    return STATUS_SUCCESS;
+  }
+  if (madeira_pfx_proxy((id)params->arg) && !g_pfx_tls.deferred) {   /* madeira-bcd: present-fx: a stand-in is presented when this buffer is committed */
+    madeira_pfx_defer((id<MTLCommandBuffer>)params->handle, (MadeiraPFXDrawable *)params->arg, 0, 0.0);
     return STATUS_SUCCESS;
   }
   madeira_app_wait_active("present");   /* madeira-bcd: pause while inactive */
@@ -5563,6 +6143,10 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
       madeira_fg_present((id<MTLCommandBuffer>)params->handle, (id<CAMetalDrawable>)params->arg)) {
     madeira_log_present_cadence("presentFramegen", 0.0);
     return STATUS_SUCCESS;
+  }
+  if (madeira_pfx_proxy((id)params->arg)) {   /* madeira-bcd: present-fx: the picture goes into a real drawable now, and that is presented below */
+    params->arg = (obj_handle_t)madeira_pfx_resolve((id<MTLCommandBuffer>)params->handle, (MadeiraPFXDrawable *)params->arg);
+    if (!params->arg) return STATUS_SUCCESS;
   }
   if ((mode == 1 || mode == 3 || mode == 4) && madeira_present_limiter_enabled()) {
     /* Opt-in precise pacing: hold the producer to the deadline and then ask
@@ -5604,6 +6188,10 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
 static NTSTATUS
 _MTLCommandBuffer_presentDrawableAfterMinimumDuration(void *obj) {
   struct unixcall_generic_obj_obj_double_noret *params = obj;
+  if (madeira_pfx_proxy((id)params->arg0)) {   /* madeira-bcd: present-fx: as in MTLCommandBuffer_presentDrawable */
+    madeira_pfx_defer((id<MTLCommandBuffer>)params->handle, (MadeiraPFXDrawable *)params->arg0, 1, params->arg1);
+    return STATUS_SUCCESS;
+  }
   madeira_log_present_cadence("presentDrawableAfterMinDuration", params->arg1);
   madeira_gt_note_present(params->handle);   /* madeira-bcd: gpu trace */
   [(id<MTLCommandBuffer>)params->handle presentDrawable:(id<MTLDrawable>)params->arg0
@@ -5945,6 +6533,14 @@ _MetalLayer_nextDrawable(void *obj) {
    * complete (render server not compositing the layer), all 3 pool
    * drawables stay owned by the presentation queue and this call blocks
    * its full 1s timeout — the observed ~1 present/s black-screen pacing. */
+  if (madeira_pfx_on()) {   /* madeira-bcd: present-fx: a picture of the game's size stands in for the drawable until the frame is committed */
+    id pfx_stand_in = nil;
+    int pfx_how = madeira_pfx_next((CAMetalLayer *)params->handle, &pfx_stand_in);
+    if (pfx_how) {
+      params->ret = pfx_how > 0 ? (obj_handle_t)pfx_stand_in : 0;
+      return STATUS_SUCCESS;
+    }
+  }
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   params->ret = (obj_handle_t)[(CAMetalLayer *)params->handle nextDrawable];
@@ -6005,7 +6601,7 @@ _MetalLayer_setProps(void *obj) {
 #if !TARGET_OS_IOS
     layer.displaySyncEnabled = props->display_sync_enabled;
 #endif
-    layer.drawableSize = CGSizeMake(props->drawable_width, props->drawable_height);
+    layer.drawableSize = madeira_pfx_layer_size(layer, props->drawable_width, props->drawable_height);   /* madeira-bcd: present-fx: the enlarged size where it upscales; else the size given, as before */
     layer.pixelFormat = to_metal_pixel_format(props->pixel_format);
   });
   return STATUS_SUCCESS;
@@ -6054,6 +6650,7 @@ _MetalLayer_getProps(void *obj) {
 #endif
   props->drawable_height = layer.drawableSize.height;
   props->drawable_width = layer.drawableSize.width;
+  madeira_pfx_virtual_size(layer, &props->drawable_width, &props->drawable_height);   /* madeira-bcd: present-fx: the size the game's side asked for */
   props->pixel_format = layer.pixelFormat;
   return STATUS_SUCCESS;
 }
@@ -8968,6 +9565,22 @@ static NTSTATUS _madeira_ctl(void *args) {
   case 4: {   /* ml1128: probe role for the CALLING thread (runs on it); len = role char, ptr = Windows TID */
     extern void ios_xp_set_role(int role, uint64_t wtid);
     ios_xp_set_role((int)a->len, a->ptr);
+    a->ret = 1;
+    break;
+  }
+  case 30: {  /* madeira-bcd: present-fx (tools/patch-winemetal-present-fx.py): ptr = five uint32: winemetal enlarges the picture itself
+               * (1/0), the upscaling mode (0 none, 1 a factor, 2 to the screen), the factor times 1000, the screen's long
+               * and short side in pixels */
+    uint32_t *o = (uint32_t *)(uintptr_t)a->ptr;
+    int on;
+    if (!o || a->len < 5 * sizeof(uint32_t) || wmtr_enabled()) break;
+    on = madeira_pfx_on();
+    if (on) madeira_pfx_up_init();
+    o[0] = on ? 1u : 0u;
+    o[1] = on && atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed) > 0 ? (uint32_t)atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed) : 0u;
+    o[2] = (uint32_t)atomic_load_explicit(&g_pfx_up_milli, memory_order_relaxed);
+    o[3] = (uint32_t)atomic_load_explicit(&g_pfx_screen_long, memory_order_relaxed);
+    o[4] = (uint32_t)atomic_load_explicit(&g_pfx_screen_short, memory_order_relaxed);
     a->ret = 1;
     break;
   }
