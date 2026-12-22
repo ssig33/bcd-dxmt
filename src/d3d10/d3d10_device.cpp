@@ -907,6 +907,10 @@ MTLD3D10Device::CreateRenderTargetView(
   if (hr != S_OK)
     return hr;
 
+  /* madeira-bcd: render target views on a buffer. S_OK with no view (env.MADEIRA_BUFFER_RTV_EMPTY): no view here either. */
+  if (ppRTView && !d3d11_view)
+    return S_OK;
+
   return ppRTView ? d3d11_view->QueryInterface(IID_PPV_ARGS(ppRTView)) : hr;
 }
 
