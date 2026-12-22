@@ -858,12 +858,24 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
        * remote backend cannot pass IOSurfaces between machines). The texture
        * itself exists, so keep it and carry on unshared: an engine asking for
        * a shared flag it will never exercise loses nothing, while E_FAIL was
-       * a fatal in the caller. */
+       * a fatal in the caller.
+       * madeira-bcd (thebcd69/bcd-games#102): when opt-in MADEIRA_D3D11_LOCAL_SHARE=1
+       * is set, share the texture in-process here too (mirroring !WMTBootstrapRegister
+       * below) so GetSharedHandle / OpenSharedResource work when machPort is 0. */
+      const bool local_share = LocalShareEnabled() && !(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
       static bool said = false;
-      if (!said) { said = true; ERR("DeviceTexture: no mach port for a shared texture; continuing unshared"); }
+      if (!said) {
+        said = true;
+        if (local_share)
+          ERR("[local-share-nomach] DeviceTexture: no mach port for a shared texture; sharing it within the process");
+        else
+          ERR("DeviceTexture: no mach port for a shared texture; continuing unshared");
+      }
       initialize(std::move(allocation));
       auto *tex = ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice));
       tex->SetMipBias(mip_bias);
+      if (local_share)
+        tex->ShareLocally();
       *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(tex);
       return S_OK;
     }
