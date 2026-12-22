@@ -653,6 +653,8 @@ read_control_flow(
     }
     default:
       bb_current->instructions.push_back(readInstruction(Inst, shader_info, phase));
+      if (shader_info.madeira_unsupported_opcode) /* madeira-bcd: airconv-unhandled-op */
+        return {};
       break;
     }
   }

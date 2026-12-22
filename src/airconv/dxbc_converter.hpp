@@ -104,6 +104,7 @@ public:
   bool use_samplepos = false;
   std::vector<PhaseInfo> phases;
   uint32_t pull_mode_reg_mask = 0;
+  uint32_t madeira_unsupported_opcode = 0; /* madeira-bcd: airconv-unhandled-op */
 };
 
 Instruction readInstruction(

@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "dxbc_instructions.hpp"
 
 #include "DXBCParser/ShaderBinary.h"
@@ -2114,8 +2115,10 @@ Instruction readInstruction(
     };
   }
   default: {
-    llvm::outs() << "unhandled dxbc instruction " << Inst.OpCode() << "\n";
-    assert(0 && "unhandled dxbc instruction");
+    /* madeira-bcd: airconv-unhandled-op (DMC5 00T7G1 opcode 202 FTOD): propagate error cleanly instead of SIGABRT. */
+    fprintf(stderr, "[airconv] madeira-bcd: airconv-unhandled-op unhandled dxbc instruction %u\n", (unsigned)Inst.OpCode());
+    shader_info.madeira_unsupported_opcode = (uint32_t)Inst.OpCode();
+    return InstNop{};
   }
   }
 };
