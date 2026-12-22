@@ -882,6 +882,7 @@ public:
 
   uint32_t tess_num_output_control_point_element;
   uint32_t tess_threads_per_patch;
+  bool ordinary_pso_failed = false;
   /* madeira-bcd tess-pso-failed-v1 (round 626; tools/patch-dxmt-tess-pso-failed.py): the last tessellation / geometry mesh pipeline
    * this context set did not compile; the mesh draws of that kind that follow are dropped (d3d11_context_impl.cpp). */
   bool tess_pso_failed = false;
