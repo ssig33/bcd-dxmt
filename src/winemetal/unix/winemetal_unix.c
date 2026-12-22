@@ -5696,8 +5696,29 @@ struct madeira_pfx_layer {
 };
 static struct madeira_pfx_layer g_pfx_layers[MADEIRA_PFX_LAYERS];
 
+/* madeira-bcd: postfx (tools/patch-winemetal-postfx.py): weak hooks into app's Metal Post-FX engine (inert when off) */
+static _Atomic int g_postfx_env = -1;
+static int madeira_postfx_env_on(void) {
+  int v = atomic_load_explicit(&g_postfx_env, memory_order_relaxed);
+  if (v < 0) {
+    const char *e = getenv("MADEIRA_POSTFX");
+    int next = (e && e[0] == '1' && !e[1]) ? 1 : 0;
+    atomic_compare_exchange_strong(&g_postfx_env, &v, next);
+    v = next;
+  }
+  return v;
+}
+static int madeira_postfx_active(void) {
+  extern int bcd_postfx_is_active(void) __attribute__((weak_import));
+  return bcd_postfx_is_active && bcd_postfx_is_active();
+}
+static int madeira_postfx_apply(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst) {
+  extern int bcd_postfx_encode(void *cb_ptr, void *src_ptr, void *dst_ptr, int flip_y) __attribute__((weak_import));
+  if (!bcd_postfx_encode || !madeira_postfx_active()) return 0;
+  return bcd_postfx_encode((__bridge void *)cb, (__bridge void *)src, (__bridge void *)dst, 0);
+}
 static int madeira_pfx_on(void) {
-  return madeira_fgl_mode() && !wmtr_enabled() && !atomic_load_explicit(&g_pfx_broken, memory_order_relaxed);
+  return (madeira_fgl_mode() || madeira_postfx_env_on()) && !wmtr_enabled() && !atomic_load_explicit(&g_pfx_broken, memory_order_relaxed);
 }
 static void madeira_pfx_up_init(void) {
   int expect = -1, milli = 0, mode;
@@ -5715,6 +5736,7 @@ static void madeira_pfx_up_init(void) {
 void madeira_pfx_session_reset(void) {
   atomic_store_explicit(&g_pfx_up_mode, -1, memory_order_relaxed);
   atomic_store_explicit(&g_pfx_broken, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_postfx_env, -1, memory_order_relaxed);   /* madeira-bcd: postfx */
 }
 
 /* The app: the screen's size in pixels (either order). Stored only; read by the "to the screen" rule. */
@@ -5867,7 +5889,8 @@ static int madeira_pfx_next(CAMetalLayer *layer, id *out) {
     CGSize now = layer.drawableSize;
     enlarged = (unsigned)now.width != vw || (unsigned)now.height != vh;   /* also for a frame or two after "off" */
   }
-  if (!enlarged && ow == vw && oh == vh && !madeira_fg_enabled() && !atomic_load_explicit(&g_pfx_force, memory_order_relaxed))
+  if (!madeira_fgl_mode() && !madeira_postfx_active()) return 0;   /* madeira-bcd: postfx: keep native drawable when present-fx and post-fx are off */
+  if (!enlarged && ow == vw && oh == vh && !madeira_fg_enabled() && !atomic_load_explicit(&g_pfx_force, memory_order_relaxed) && !madeira_postfx_active())   /* madeira-bcd: postfx */
     return 0;
   /* madeira-bcd: vt-interp: the worker may hold the lock for a moment (it enlarges its frames too): wait for it, and never take a real
    * drawable beside the worker's */
@@ -5997,6 +6020,11 @@ static int madeira_pfx_emit(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLT
   if (!cb || !src || !dst) return 0;
   iw = src.width; ih = src.height; ow = dst.width; oh = dst.height;
   if (iw == ow && ih == oh && src.pixelFormat == dst.pixelFormat) {
+    if (madeira_postfx_apply(cb, src, dst)) {   /* madeira-bcd: postfx */
+      atomic_fetch_add_explicit(&g_pfx_copied, 1, memory_order_relaxed);
+      if (e) atomic_store_explicit(&e->kind, 0, memory_order_relaxed);
+      return 1;
+    }
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     [blit copyFromTexture:src toTexture:dst];
     [blit endEncoding];
@@ -6018,10 +6046,14 @@ static int madeira_pfx_emit(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLT
       scaler.outputTexture = e->up;
       scaler.fence = nil;
       [scaler encodeToCommandBuffer:cb];
-      blit = [cb blitCommandEncoder];
-      [blit copyFromTexture:e->up toTexture:dst];
-      [blit endEncoding];
+      if (!madeira_postfx_apply(cb, e->up, dst)) {   /* madeira-bcd: postfx */
+        blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:e->up toTexture:dst];
+        [blit endEncoding];
+      }
       kind = 1;
+    } else if (madeira_postfx_active() && madeira_postfx_apply(cb, src, dst)) {   /* madeira-bcd: postfx */
+      kind = 2;
     } else if ((pso = madeira_pfx_bilinear(dev, dst.pixelFormat))) {
       MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
       id<MTLRenderCommandEncoder> enc;
@@ -10633,7 +10665,7 @@ static NTSTATUS _madeira_ctl(void *args) {
     uint32_t *o = (uint32_t *)(uintptr_t)a->ptr;
     int on;
     if (!o || a->len < 5 * sizeof(uint32_t) || wmtr_enabled()) break;
-    on = madeira_pfx_on();
+    on = madeira_fgl_mode() && !wmtr_enabled() && !atomic_load_explicit(&g_pfx_broken, memory_order_relaxed);   /* madeira-bcd: postfx */
     if (on) madeira_pfx_up_init();
     o[0] = on ? 1u : 0u;
     o[1] = on && atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed) > 0 ? (uint32_t)atomic_load_explicit(&g_pfx_up_mode, memory_order_relaxed) : 0u;
