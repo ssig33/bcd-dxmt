@@ -27,6 +27,49 @@ HRESULT CreateVkSwapChain(IDXGIFactory1 *pFactory, IUnknown *pDevice,
                           const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc,
                           IDXGIOutput *pRestrictToOutput, IDXGISwapChain1 **ppSwapChain);
 
+/* madeira-bcd dxgi-composition-v1 (round 624, tools/patch-dxgi-composition.py): read once; only the exact value 1 turns it on. */
+static bool madeira_composition_wanted() {
+  static int wanted = -1;
+  if (wanted < 0) {
+    char v[4] = {0};
+    DWORD n = GetEnvironmentVariableA("MADEIRA_DXGI_COMPOSITION", v, sizeof(v));
+    wanted = (n == 1 && v[0] == '1') ? 1 : 0;
+  }
+  return wanted == 1;
+}
+
+/* The window a composition swap chain is shown on: the calling thread's visible top-level window with the largest client area
+ * (Godot creates its swap chain on the thread that owns its window), else the foreground window if this process owns it. */
+struct madeira_window_pick {
+  HWND best;
+  LONGLONG area;
+};
+
+static BOOL CALLBACK madeira_pick_window(HWND hwnd, LPARAM param) {
+  auto *pick = reinterpret_cast<madeira_window_pick *>(param);
+  RECT r;
+  if (!IsWindowVisible(hwnd) || !GetClientRect(hwnd, &r))
+    return TRUE;
+  LONGLONG area = (LONGLONG)(r.right - r.left) * (LONGLONG)(r.bottom - r.top);
+  if (area > pick->area) {
+    pick->best = hwnd;
+    pick->area = area;
+  }
+  return TRUE;
+}
+
+static HWND madeira_composition_window() {
+  madeira_window_pick pick = {nullptr, 0};
+  EnumThreadWindows(GetCurrentThreadId(), madeira_pick_window, (LPARAM)&pick);
+  if (pick.best)
+    return pick.best;
+  HWND foreground = GetForegroundWindow();
+  DWORD pid = 0;
+  if (foreground && GetWindowThreadProcessId(foreground, &pid) && pid == GetCurrentProcessId())
+    return foreground;
+  return nullptr;
+}
+
 class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory7> {
 
 public:
@@ -173,8 +216,27 @@ public:
       IDXGIOutput *pRestrictToOutput, IDXGISwapChain1 **ppSwapChain) override {
     InitReturnPtr(ppSwapChain);
 
-    ERR("Not implemented");
-    return E_NOTIMPL;
+    /* madeira-bcd dxgi-composition-v1 (round 624; Slay the Spire 2, Godot 4.5 BMVD7C): env.MADEIRA_DXGI_COMPOSITION = 1 serves a
+     * composition swap chain as a swap chain of the game's window (tools/patch-dxgi-composition.py); unset, today's answer. */
+    if (!madeira_composition_wanted()) {
+      ERR("Not implemented");
+      return E_NOTIMPL;
+    }
+    if (!ppSwapChain || !pDesc || !pDevice)
+      return DXGI_ERROR_INVALID_CALL;
+    HWND madeira_window = madeira_composition_window();
+    if (!madeira_window) {
+      ERR("[dxgi-composition] madeira-bcd: no visible window of this thread or process for a composition swap chain");
+      return DXGI_ERROR_UNSUPPORTED;
+    }
+    DXGI_SWAP_CHAIN_DESC1 madeira_desc = *pDesc;
+    madeira_desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    madeira_desc.Scaling = DXGI_SCALING_STRETCH;
+    HRESULT madeira_hr = CreateSwapChainForHwnd(pDevice, madeira_window, &madeira_desc, nullptr, pRestrictToOutput, ppSwapChain);
+    ERR("[dxgi-composition] madeira-bcd: composition swap chain ", madeira_desc.Width, "x", madeira_desc.Height, " (format ",
+        (unsigned)madeira_desc.Format, ", ", madeira_desc.BufferCount, " buffers) served on window ", (void *)madeira_window,
+        ": hr ", (void *)(uintptr_t)(unsigned)madeira_hr);
+    return madeira_hr;
   }
 
   HRESULT STDMETHODCALLTYPE EnumAdapters(UINT Adapter,
