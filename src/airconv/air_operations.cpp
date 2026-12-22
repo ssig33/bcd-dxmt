@@ -95,6 +95,27 @@ AIRBuilderResult unpack_fvec4_from_addr(
     );
     co_return builder.CreateShuffleVector(_xy, _zw, {0, 1, 2, 3});
   }
+  /* madeira-bcd: DEC3N and UDEC3 vertex formats -- D3DDECLTYPE_DEC3N
+   * (d3d9_device.cpp maps it to Int1010102Normalized): three signed 10-bit
+   * lanes, x bits 0-9, y 10-19, z 20-29, each divided by 511 and clamped at -1
+   * as SNORM is, and w = 1 (Direct3D 9 has no w for this type). This format
+   * used to assert(0) "unused" below, which aborted Battlefield 2 and Cold
+   * Fear. */
+  if (format == MTLAttributeFormat::Int1010102Normalized) {
+    pvalue raw = co_yield load_from_device_buffer(types._int, base_addr, aligned_offest, 0, 4);
+    pvalue lane[3];
+    for (int i = 0; i < 3; i++) {
+      pvalue shifted = builder.CreateShl(raw, builder.getInt32(22 - 10 * i));
+      pvalue signext = builder.CreateAShr(shifted, builder.getInt32(22));
+      pvalue scaled = builder.CreateFDiv(builder.CreateSIToFP(signext, types._float), co_yield get_float(511.0f));
+      pvalue low = co_yield get_float(-1.0f);
+      lane[i] = builder.CreateSelect(builder.CreateFCmpOLT(scaled, low), low, scaled);
+    }
+    pvalue v = builder.CreateInsertElement(llvm::PoisonValue::get(types._float4), lane[0], (int)0);
+    v = builder.CreateInsertElement(v, lane[1], (int)1);
+    v = builder.CreateInsertElement(v, lane[2], (int)2);
+    co_return builder.CreateInsertElement(v, co_yield get_float(1), (int)3);
+  }
 
   std::string op;
   llvm::Type *src_type = nullptr;
@@ -449,6 +470,20 @@ AIRBuilderResult pull_vec4_from_addr_checked(
   case MTLAttributeFormat::UInt1010102Normalized:
     value = co_yield unpack_fvec4_from_addr(format, base_addr, byte_offset);
     break;
+  /* madeira-bcd: DEC3N and UDEC3 vertex formats -- dxmt's private value for
+   * D3DDECLTYPE_UDEC3 (DXSO_ATTR_FORMAT_UDEC3 in airconv_public.h): three
+   * unsigned 10-bit lanes, NOT normalized, and w = 1, as int4 (the DXSO
+   * codegen makes floats of an int4). It had no case: value stayed null and
+   * assert(value) aborted the game. */
+  case (MTLAttributeFormat)0x1000: {
+    pvalue raw = co_yield load_from_device_buffer(types._int, base_addr, byte_offset, 0, 4);
+    pvalue mask = builder.getInt32(0x3ff);
+    value = builder.CreateInsertElement(llvm::PoisonValue::get(types._int4), builder.CreateAnd(raw, mask), (int)0);
+    value = builder.CreateInsertElement(value, builder.CreateAnd(builder.CreateLShr(raw, builder.getInt32(10)), mask), (int)1);
+    value = builder.CreateInsertElement(value, builder.CreateAnd(builder.CreateLShr(raw, builder.getInt32(20)), mask), (int)2);
+    value = builder.CreateInsertElement(value, co_yield get_int(1), (int)3);
+    break;
+  }
   case MTLAttributeFormat::Invalid:
     break;
   }
