@@ -886,7 +886,10 @@ compile_dxso(
               .type = air::msl_float4,
           }
       );
-      if (oPts_used)
+      // madeira-bcd: d9-psize-topology (night round 2026-11-11, Alan Wake 778A58): AGX refuses [[point_size]] in a triangle or line pipeline
+      // ("Vertex shader writes point size but inputPrimitiveTopology is MTLPrimitiveTopologyClassTriangle"); the output belongs to the
+      // point-draw variant only. The shader's own oPts writes stay (the slot below), only the output goes.
+      if (oPts_used && vs_inject_point_size)
         oPts_arg_idx = (int)sig.DefineOutput(air::OutputPointSize{});
     } else if (sm3_vs_outputs) {
       // SM3 VS: walk dcls, emit one OutputVertex per `dcl_<usage> o#`.
@@ -991,7 +994,8 @@ compile_dxso(
                 .type = air::msl_float4,
             }
         );
-      if (oPts_used)
+      // madeira-bcd: d9-psize-topology: the same gate for dcl_psize (see the SM1/2 walk above)
+      if (oPts_used && vs_inject_point_size)
         oPts_arg_idx = (int)sig.DefineOutput(air::OutputPointSize{});
     }
   } else {
@@ -1149,7 +1153,8 @@ compile_dxso(
   // Bytecode-only oPts (a non-injecting point/other draw) keeps the 1.0
   // default seed.
   Value *oPts_slot = nullptr;
-  if (is_vertex && oPts_arg_idx >= 0) {
+  // madeira-bcd: d9-psize-topology: also when the shader writes psize but this (non-point) variant defines no output; its stores need a destination
+  if (is_vertex && (oPts_arg_idx >= 0 || oPts_used)) {
     oPts_slot = builder.CreateAlloca(float4Ty, nullptr, "oPts");
     Value *seed_splat;
     if (vs_inject_point_size && point_size_arg_idx != ~0u) {
