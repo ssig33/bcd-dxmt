@@ -1097,7 +1097,7 @@ AIRBuilder::CreateDiscard() {
 }
 
 CallInst *
-AIRBuilder::CreateBarrier(MemFlags Flags) {
+AIRBuilder::CreateBarrier(MemFlags Flags, bool SimdGroup) {
   auto &Context = getContext();
   auto Attrs = AttributeList::get(
       Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::Convergent)},
@@ -1113,7 +1113,10 @@ AIRBuilder::CreateBarrier(MemFlags Flags) {
   Tys.push_back(getIntTy());
   Ops.push_back(getInt(1)); // always 1 ?
 
-  auto Fn = getModule()->getOrInsertFunction("air.wg.barrier", FunctionType::get(getVoidTy(), Tys, false), Attrs);
+  /* madeira-bcd: gow experiments -- simdgroup variant (upstream a4cfaac) */
+  auto Fn = getModule()->getOrInsertFunction(
+      SimdGroup ? "air.simdgroup.barrier" : "air.wg.barrier", FunctionType::get(getVoidTy(), Tys, false), Attrs
+  );
 
   return builder.CreateCall(Fn, Ops);
 }
@@ -1661,7 +1664,7 @@ AIRBuilder::CreateFPUnOp(FPUnOp Op, Value *Operand, bool FastVariant) {
   auto OperandType = Operand->getType();
 
   std::string FnName = "air.";
-  if (FastVariant)
+  if (FastVariant && !madeira_gow::precise_math())   /* madeira-bcd: gow experiments */
     FnName += "fast_";
   FnName += FnNames[Op];
   FnName += getTypeOverloadSuffix(OperandType);
@@ -1691,7 +1694,7 @@ AIRBuilder::CreateFPBinOp(FPBinOp Op, Value *LHS, Value *RHS, bool FastVariant) 
   auto OperandType = LHS->getType();
 
   std::string FnName = "air.";
-  if (FastVariant)
+  if (FastVariant && !madeira_gow::precise_math())   /* madeira-bcd: gow experiments */
     FnName += "fast_";
   FnName += FnNames[Op];
   FnName += getTypeOverloadSuffix(OperandType);

@@ -31,6 +31,65 @@
 #include "air_tessellation.h"
 
 #include "transforms/lower_16bit_texread.hpp"
+/* madeira-bcd: gow experiments -- MADEIRA_TGSM_SYNC: port of upstream DXMT
+ * a4cfaac "insert simdgroup barrier between consecutive threadgroup memory
+ * read-after-write" (src/airconv/transforms/simdgroup_implicit_membarrier.cpp).
+ * Some games expect groupshared memory to be coherent within a warp; on Metal
+ * that needs simdgroup_barrier(). Compute kernels only. */
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/Analysis/MemorySSA.h"
+#include "nt/air_builder.hpp"
+#include <atomic>
+namespace {
+class MadeiraSimdgroupImplicitMemBarrierPass : public llvm::PassInfoMixin<MadeiraSimdgroupImplicitMemBarrierPass> {
+public:
+  llvm::PreservedAnalyses
+  run(llvm::Function &F, llvm::FunctionAnalysisManager &AM) {
+    using namespace llvm;
+    if (!F.getParent()->getNamedMetadata("air.kernel"))
+      return PreservedAnalyses::all();
+    unsigned Inserted = 0;
+    SmallVector<LoadInst *, 4> ToCheck;
+    SmallDenseSet<Instruction *, 4> Fenced;
+    auto &MemSSA = AM.getResult<MemorySSAAnalysis>(F).getMSSA();
+    for (auto &BB : F)
+      for (auto &Inst : BB)
+        if (auto Load = dyn_cast<LoadInst>(&Inst))
+          if (Load->getPointerAddressSpace() == 3)
+            ToCheck.push_back(Load);
+    for (auto *Load : ToCheck) {
+      auto MA = MemSSA.getMemoryAccess(Load);
+      if (!MA)
+        continue;
+      auto DefAccess = MA->getDefiningAccess();
+      if (auto Def = dyn_cast_or_null<MemoryDef>(DefAccess)) {
+        auto DefInst = Def->getMemoryInst();
+        if (!DefInst || Fenced.contains(DefInst))
+          continue;
+        if (auto Store = dyn_cast<StoreInst>(DefInst)) {
+          if (Store->getPointerAddressSpace() == 3) {
+            Fenced.insert(DefInst);
+            IRBuilder<> builder(Store->getParent());
+            if (Store->getNextNode())
+              builder.SetInsertPoint(Store->getNextNode());
+            air::AIRBuilder ab(builder, nulls());
+            ab.CreateBarrier(air::MemFlags::Threadgroup, true);
+            Inserted++;
+          }
+        }
+      }
+    }
+    if (Inserted) {
+      static std::atomic<unsigned> kernels{0};
+      unsigned k = ++kernels;
+      if (k <= 24 || (k & 63) == 0)
+        fprintf(stderr, "[tgsm-sync] madeira-bcd %s: %u simdgroup barrier(s) after groupshared stores (kernel #%u)\n",
+                F.getName().str().c_str(), Inserted, k);
+    }
+    return Inserted ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+};
+} // namespace
 
 using namespace llvm;
 
@@ -143,6 +202,8 @@ runOptimizationPasses(llvm::Module &M) {
     GlobalCleanupPM.addPass(SimplifyCFGPass(SimplifyCFGOptions().convertSwitchRangeToICmp(true)));
 
     GlobalCleanupPM.addPass(air::Lower16BitTexReadPass());
+    if (madeira_gow::tgsm_sync())   /* madeira-bcd: gow experiments */
+      GlobalCleanupPM.addPass(MadeiraSimdgroupImplicitMemBarrierPass());
 
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
   }

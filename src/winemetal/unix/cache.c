@@ -252,6 +252,12 @@ static uint64_t madeira_cache_salt(void) {
     int clamp = a ? atoi(a) : 0;
     if (clamp < 0 || clamp > 2) clamp = 0;
     salt = clamp * 10 + (b && b[0] == '1');
+    { static const char *const gow[] = {"MADEIRA_TGSM_SYNC", "MADEIRA_SAMPLE_L_BIAS", "MADEIRA_PRECISE_MATH",
+                                        "MADEIRA_BOUNDS_EXTRA"};   /* madeira-bcd: gow experiments */
+      for (int i = 0; i < 4; i++) {
+        const char *v = getenv(gow[i]);
+        if (v && v[0] == '1') salt += 1000 << i;
+      } }
   }
   return (uint64_t)salt * 1000000ull;
 }

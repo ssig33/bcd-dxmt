@@ -1389,6 +1389,254 @@ static int parse_shader(
   return 0;
 };
 
+/* madeira-bcd: gow experiments -- MADEIRA_SHADER_DUMP: write the DXBC of the
+ * shaders a game creates (tools/patch-airconv-gow-experiments.py). The file
+ * name is the SHA-1 of the bytecode, the same hash DXMT puts (first 8 hex
+ * digits) into its Metal function names: shader_<sha8> (compute),
+ * ps_<sha8>_..., vs_<sha8>_... */
+#include <cctype>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <mutex>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+
+static void
+madeira_sha1(const uint8_t *data, size_t len, uint8_t out[20]) {
+  uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+  auto rol = [](uint32_t v, int s) { return (v << s) | (v >> (32 - s)); };
+  uint64_t bits = (uint64_t)len * 8;
+  size_t total = ((len + 8) / 64 + 1) * 64;
+  for (size_t off = 0; off < total; off += 64) {
+    uint8_t blk[64];
+    for (int i = 0; i < 64; i++) {
+      size_t p = off + i;
+      uint8_t b;
+      if (p < len)
+        b = data[p];
+      else if (p == len)
+        b = 0x80;
+      else if (p >= total - 8)
+        b = (uint8_t)(bits >> (8 * (total - 1 - p)));
+      else
+        b = 0;
+      blk[i] = b;
+    }
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++)
+      w[i] = (uint32_t)blk[4 * i] << 24 | (uint32_t)blk[4 * i + 1] << 16 | (uint32_t)blk[4 * i + 2] << 8 |
+             (uint32_t)blk[4 * i + 3];
+    for (int i = 16; i < 80; i++)
+      w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+      uint32_t f, k;
+      if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999u; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+      else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+      uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d; d = c; c = rol(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  }
+  for (int i = 0; i < 5; i++) {
+    out[4 * i] = (uint8_t)(h[i] >> 24); out[4 * i + 1] = (uint8_t)(h[i] >> 16);
+    out[4 * i + 2] = (uint8_t)(h[i] >> 8); out[4 * i + 3] = (uint8_t)h[i];
+  }
+}
+
+static const char *const madeira_dump_tname[6] = {"ps", "vs", "gs", "hs", "ds", "cs"};
+static std::mutex madeira_dump_mu;
+
+/* Documents/shader-dump (MADEIRA_SHADER_DUMP_DIR overrides); "" = none. */
+static const std::string &
+madeira_dump_dir() {
+  static const std::string dir = [] {
+    std::string d;
+    const char *e = getenv("MADEIRA_SHADER_DUMP_DIR");
+    if (e && *e) {
+      d = e;
+    } else {
+      const char *docs = getenv("MADEIRA_DOCS_DIR");
+      if (docs && *docs) d = docs;
+      else if ((docs = getenv("CFFIXED_USER_HOME")) && *docs) d = std::string(docs) + "/Documents";
+      else if ((docs = getenv("HOME")) && *docs) d = std::string(docs) + "/Documents";
+      else return std::string();
+      d += "/shader-dump";
+    }
+    mkdir(d.c_str(), 0755);
+    return d;
+  }();
+  return dir;
+}
+
+/* Write one shader (caller holds madeira_dump_mu). 1 written, 0 already there
+ * or capped, -1 error. */
+static int
+madeira_dump_write(const void *bc, size_t size, unsigned type, const char *hex, const char *why) {
+  static unsigned long long bytes = 0;
+  static unsigned files = 0;
+  const std::string &dir = madeira_dump_dir();
+  if (dir.empty() || !bc || !size)
+    return -1;
+  if (bytes + size > (256ull << 20)) {
+    static bool told;
+    if (!told) {
+      told = true;
+      fprintf(stderr, "[shader-dump] madeira-bcd stopped at the 256 MB cap (%u files)\n", files);
+    }
+    return 0;
+  }
+  std::string path = dir + "/" + hex + "." + (type < 6 ? madeira_dump_tname[type] : "xx") + ".dxbc";
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+  if (fd < 0)
+    return errno == EEXIST ? 0 : -1;
+  ssize_t w = write(fd, bc, size);
+  close(fd);
+  if (w != (ssize_t)size)
+    return -1;
+  bytes += size;
+  files++;
+  if (files <= 3 || files % 200 == 0)
+    fprintf(stderr, "[shader-dump] madeira-bcd %u files, %llu KB in %s (latest %.8s.%s, %s)\n", files, bytes >> 10,
+            dir.c_str(), hex, type < 6 ? madeira_dump_tname[type] : "xx", why);
+  return 1;
+}
+
+static void
+madeira_hex(const uint8_t dg[20], char hex[41]) {
+  for (int i = 0; i < 20; i++)
+    snprintf(hex + 2 * i, 3, "%02x", dg[i]);
+}
+
+/* Live shaders by the first 4 bytes of their SHA-1 (= DXMT's 8 hex digits),
+ * kept while MADEIRA_GPU_TRACE is set so the frame trace can dump exactly the
+ * shaders a frame uses (madeira_airconv_dump_function). Lean shaders only:
+ * they keep their DXBC (bytecode). */
+static std::unordered_map<uint32_t, dxmt::dxbc::SM50ShaderInternal *> madeira_reg;
+
+static bool
+madeira_reg_on() {
+  static const bool on = [] {
+    const char *e = getenv("MADEIRA_GPU_TRACE");
+    return e && atof(e) > 0;
+  }();
+  return on;
+}
+
+static void
+madeira_shader_dump(const void *bc, size_t size, unsigned type, dxmt::dxbc::SM50ShaderInternal *sh) {
+  static int state = -1; /* -1 unread, 0 off, 1 on */
+  static unsigned types = 0;
+  static std::string prefixes;
+  std::lock_guard<std::mutex> lock(madeira_dump_mu);
+  if (state < 0) {
+    state = 0;
+    const char *spec = getenv("MADEIRA_SHADER_DUMP");
+    if (spec && *spec && strcmp(spec, "0")) {
+      std::string s(spec);
+      size_t i = 0;
+      while (i < s.size()) {
+        size_t j = s.find_first_of(", ;", i);
+        if (j == std::string::npos)
+          j = s.size();
+        std::string tok = s.substr(i, j - i);
+        i = j + 1;
+        if (tok.empty())
+          continue;
+        if (tok == "all") { types = 0x3f; continue; }
+        bool named = false;
+        for (unsigned t = 0; t < 6; t++)
+          if (tok == madeira_dump_tname[t]) { types |= 1u << t; named = true; }
+        if (!named && tok.size() >= 4 && tok.size() <= 40 &&
+            tok.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+          for (auto &ch : tok)
+            ch = (char)tolower((unsigned char)ch);
+          prefixes += " " + tok;
+        }
+      }
+      state = (types || !prefixes.empty()) ? 1 : 0;
+      fprintf(stderr, "[shader-dump] madeira-bcd MADEIRA_SHADER_DUMP=%s -> %s (types 0x%x, prefixes:%s)\n", spec,
+              state ? madeira_dump_dir().c_str() : "nothing to dump", types,
+              prefixes.empty() ? " none" : prefixes.c_str());
+    }
+    if (madeira_reg_on())
+      fprintf(stderr, "[shader-dump] madeira-bcd shaders a traced frame uses go to %s (MADEIRA_GPU_TRACE)%s\n",
+              madeira_dump_dir().c_str(), sh && !sh->bytecode.empty() ? "" : " -- needs lean SM50 shaders (MADEIRA_SM50_LEAN)");
+  }
+  bool reg = madeira_reg_on() && sh && !sh->bytecode.empty();
+  if ((state != 1 && !reg) || !bc || !size)
+    return;
+  uint8_t dg[20];
+  madeira_sha1((const uint8_t *)bc, size, dg);
+  char hex[41];
+  madeira_hex(dg, hex);
+  if (reg) {
+    uint32_t key = (uint32_t)dg[0] << 24 | (uint32_t)dg[1] << 16 | (uint32_t)dg[2] << 8 | dg[3];
+    sh->madeira_sha8 = key;
+    madeira_reg[key] = sh;
+  }
+  if (state != 1)
+    return;
+  bool want = type < 6 && (types & (1u << type));
+  if (!want && !prefixes.empty()) {
+    size_t p = 0;
+    while (!want && (p = prefixes.find(' ', p)) != std::string::npos) {
+      size_t q = prefixes.find(' ', p + 1);
+      std::string pre = prefixes.substr(p + 1, (q == std::string::npos ? prefixes.size() : q) - p - 1);
+      want = !pre.empty() && !strncmp(hex, pre.c_str(), pre.size());
+      p = p + 1;
+    }
+  }
+  if (want)
+    madeira_dump_write(bc, size, type, hex, "created");
+}
+
+static void
+madeira_reg_remove(dxmt::dxbc::SM50ShaderInternal *sh) {
+  if (!sh || !sh->madeira_sha8)
+    return;
+  std::lock_guard<std::mutex> lock(madeira_dump_mu);
+  auto it = madeira_reg.find(sh->madeira_sha8);
+  if (it != madeira_reg.end() && it->second == sh)
+    madeira_reg.erase(it);
+}
+
+/* For winemetal's frame trace: dump the DXBC behind a Metal function name
+ * DXMT generated (shader_<sha8>, ps_<sha8>_<variant>, vs_..., ...).
+ * 1 written, 0 already dumped, -1 unknown. */
+extern "C" int
+madeira_airconv_dump_function(const char *fn) {
+  if (!fn)
+    return -1;
+  const char *u = strchr(fn, '_');
+  if (!u || strlen(u + 1) < 8)
+    return -1;
+  char h8[9];
+  memcpy(h8, u + 1, 8);
+  h8[8] = 0;
+  if (strspn(h8, "0123456789abcdef") != 8)
+    return -1;
+  uint32_t key = (uint32_t)strtoul(h8, nullptr, 16);
+  std::lock_guard<std::mutex> lock(madeira_dump_mu);
+  auto it = madeira_reg.find(key);
+  if (it == madeira_reg.end())
+    return -1;
+  auto *sh = it->second;
+  const auto &bc = sh->bytecode;
+  if (bc.empty())
+    return -1;
+  uint8_t dg[20];
+  madeira_sha1(bc.data(), bc.size(), dg);
+  char hex[41];
+  madeira_hex(dg, hex);
+  return madeira_dump_write(bc.data(), bc.size(), (unsigned)sh->shader_type, hex, "traced frame");
+}
+
 AIRCONV_API int SM50Initialize(
   const void *pBytecode, size_t BytecodeSize, sm50_shader_t *ppShader,
   MTL_SHADER_REFLECTION *pRefl, sm50_error_t *ppError
@@ -1406,6 +1654,7 @@ AIRCONV_API int SM50Initialize(
   );
   decltype(sm50_shader->bbs)().swap(sm50_shader->bbs);
   decltype(sm50_shader->signature_handlers)().swap(sm50_shader->signature_handlers);
+  madeira_shader_dump(pBytecode, BytecodeSize, (unsigned)sm50_shader->shader_type, sm50_shader);   /* madeira-bcd: gow experiments */
   return 0;
 }
 
@@ -1509,6 +1758,7 @@ AIRCONV_API uint32_t SM50GetRangeInfo(
 }
 
 AIRCONV_API void SM50Destroy(sm50_shader_t pShader) {
+  madeira_reg_remove((dxmt::dxbc::SM50ShaderInternal *)pShader);   /* madeira-bcd: gow experiments */
   delete (dxmt::dxbc::SM50ShaderInternal *)pShader;
 }
 

@@ -5,6 +5,34 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/IRBuilder.h"
+#include <cstdio>
+#include <cstdlib>
+
+/* madeira-bcd: gow experiments (tools/patch-airconv-gow-experiments.py) --
+ * opt-in converter switches, read once. The bits are the ones
+ * winemetal/unix/cache.c adds to the shader-cache salt (1000 << bit). */
+namespace madeira_gow {
+inline bool env_on(const char *name) {
+  const char *e = getenv(name);
+  return e && e[0] == '1';
+}
+inline unsigned mask() {
+  static const unsigned m = [] {
+    unsigned v = (env_on("MADEIRA_TGSM_SYNC") ? 1u : 0u) | (env_on("MADEIRA_SAMPLE_L_BIAS") ? 2u : 0u) |
+                 (env_on("MADEIRA_PRECISE_MATH") ? 4u : 0u) | (env_on("MADEIRA_BOUNDS_EXTRA") ? 8u : 0u);
+    fprintf(stderr,
+            "[gow-exp] madeira-bcd converter experiments: TGSM_SYNC=%u SAMPLE_L_BIAS=%u PRECISE_MATH=%u "
+            "BOUNDS_EXTRA=%u (MADEIRA_*=1 turns one on)\n",
+            v & 1u, (v >> 1) & 1u, (v >> 2) & 1u, (v >> 3) & 1u);
+    return v;
+  }();
+  return m;
+}
+inline bool tgsm_sync() { return mask() & 1u; }
+inline bool sample_l_bias() { return mask() & 2u; }
+inline bool precise_math() { return mask() & 4u; }
+inline bool bounds_extra() { return mask() & 8u; }
+} // namespace madeira_gow
 
 namespace llvm::air {
 
@@ -245,7 +273,7 @@ public:
 
   /* Compute Shader */
 
-  CallInst *CreateBarrier(MemFlags Flags);
+  CallInst *CreateBarrier(MemFlags Flags, bool SimdGroup = false);   /* madeira-bcd: gow experiments */
 
   CallInst *CreateAtomicFence(MemFlags Flags, ThreadScope Scope, bool Relaxed = false);
 

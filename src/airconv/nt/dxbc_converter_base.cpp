@@ -1434,6 +1434,31 @@ TextureAccessInBounds(
   return InBounds;
 }
 
+/* madeira-bcd: gow experiments -- run `emit` only when Ok (null = always);
+ * outside, the result is 0, as D3D defines for an out-of-range atomic. */
+template <typename F>
+static llvm::Value *
+madeira_guarded(llvm::air::AIRBuilder &air, llvm::IRBuilderBase &ir, llvm::Value *Ok, F &&emit) {
+  if (!Ok)
+    return emit();
+  auto *Fn = ir.GetInsertBlock()->getParent();
+  auto *Pre = ir.GetInsertBlock();
+  auto *Then = llvm::BasicBlock::Create(air.getContext(), "madeira_atomic_in_bounds", Fn);
+  auto *Cont = llvm::BasicBlock::Create(air.getContext(), "madeira_atomic_done", Fn);
+  ir.CreateCondBr(Ok, Then, Cont);
+  ir.SetInsertPoint(Then);
+  llvm::Value *V = emit();
+  auto *ThenEnd = ir.GetInsertBlock();
+  ir.CreateBr(Cont);
+  ir.SetInsertPoint(Cont);
+  if (!V)
+    return nullptr;
+  auto *Phi = ir.CreatePHI(V->getType(), 2);
+  Phi->addIncoming(V, ThenEnd);
+  Phi->addIncoming(llvm::Constant::getNullValue(V->getType()), Pre);
+  return Phi;
+}
+
 void
 Converter::operator()(const InstLoad &load) {
   using namespace llvm::air;
@@ -1445,12 +1470,17 @@ Converter::operator()(const InstLoad &load) {
   llvm::Value *ArrayIndex = nullptr;
   llvm::Value *SampleIndex = nullptr;
   llvm::Constant *Offset = nullptr;
+  llvm::Value *MadeiraTbOk = nullptr;   /* madeira-bcd: gow experiments -- typed buffer bounds */
 
   switch (Tex->Logical) {
   case Texture::texture_buffer:
     Address = LoadOperand(load.src_address, kMaskComponentX);
-    Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
     Offset = air.getInt(load.offsets[0]);
+    if (madeira_gow::bounds_extra()) {
+      MadeiraTbOk = ir.CreateICmpULT(ir.CreateAdd(Address, Offset), DecodeTextureBufferElement(Tex->Metadata));
+      Address = ir.CreateSelect(MadeiraTbOk, Address, ir.CreateNeg(Offset));
+    }
+    Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
     break;
   case Texture::texture1d:
     Address = LoadOperand(load.src_address, kMaskComponentX);
@@ -1505,6 +1535,8 @@ Converter::operator()(const InstLoad &load) {
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, LOD, Tex->GlobalCoherent);
   if (InBounds)
     Value = ir.CreateSelect(InBounds, Value, llvm::Constant::getNullValue(Value->getType()));
+  if (MadeiraTbOk)   /* madeira-bcd: gow experiments -- typed buffer bounds */
+    Value = ir.CreateSelect(MadeiraTbOk, Value, llvm::Constant::getNullValue(Value->getType()));
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
 }
@@ -1518,10 +1550,15 @@ Converter::operator()(const InstLoadUAVTyped &load) {
   llvm::Value *Address = nullptr;
   llvm::Value *ArrayIndex = nullptr;
   llvm::Value *SampleIndex = nullptr;
+  llvm::Value *MadeiraTbOk = nullptr;   /* madeira-bcd: gow experiments -- typed buffer bounds */
 
   switch (Tex->Logical) {
   case Texture::texture_buffer:
     Address = LoadOperand(load.src_address, kMaskComponentX);
+    if (madeira_gow::bounds_extra()) {
+      MadeiraTbOk = ir.CreateICmpULT(Address, DecodeTextureBufferElement(Tex->Metadata));
+      Address = ir.CreateSelect(MadeiraTbOk, Address, ir.getInt32(0));
+    }
     Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
     break;
   case Texture::texture1d:
@@ -1558,6 +1595,8 @@ Converter::operator()(const InstLoadUAVTyped &load) {
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, air.getInt(0), Tex->GlobalCoherent);
   if (InBounds)
     Value = ir.CreateSelect(InBounds, Value, llvm::Constant::getNullValue(Value->getType()));
+  if (MadeiraTbOk)   /* madeira-bcd: gow experiments -- typed buffer bounds */
+    Value = ir.CreateSelect(MadeiraTbOk, Value, llvm::Constant::getNullValue(Value->getType()));
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
 }
@@ -1571,10 +1610,13 @@ Converter::operator()(const InstStoreUAVTyped &store) {
     return;
   llvm::Value *Address = nullptr;
   llvm::Value *ArrayIndex = nullptr;
+  llvm::Value *MadeiraTbOk = nullptr;   /* madeira-bcd: gow experiments -- typed buffer bounds */
 
   switch (Tex->Logical) {
   case Texture::texture_buffer:
     Address = LoadOperand(store.src_address, kMaskComponentX);
+    if (madeira_gow::bounds_extra())
+      MadeiraTbOk = ir.CreateICmpULT(Address, DecodeTextureBufferElement(Tex->Metadata));
     Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
     break;
   case Texture::texture1d:
@@ -1604,6 +1646,8 @@ Converter::operator()(const InstStoreUAVTyped &store) {
 
   llvm::Value *NoLOD = nullptr;
   llvm::Value *InBounds = TextureAccessInBounds(air, ir, *Tex, Address, ArrayIndex, NoLOD);
+  if (!InBounds && MadeiraTbOk)   /* madeira-bcd: gow experiments -- typed buffer bounds */
+    InBounds = MadeiraTbOk;
   llvm::BasicBlock *Done = nullptr;
   if (InBounds) {
     auto Fn = ir.GetInsertBlock()->getParent();
@@ -1760,6 +1804,8 @@ Converter::operator()(const InstSampleLOD &sample) {
   }
 
   llvm::Value *LOD = LoadOperand(sample.src_lod, kMaskComponentX);
+  if (madeira_gow::sample_l_bias())   /* madeira-bcd: gow experiments -- upstream eec0b65 */
+    LOD = ir.CreateFAdd(LOD, Sampler->Bias);
 
   auto [Value, Residency] =
       air.CreateSample(Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_level{LOD});
@@ -2229,6 +2275,13 @@ Converter::operator()(const InstResourceInfo &resinfo) {
     break;
   }
 
+  if (madeira_gow::bounds_extra() && !llvm::isa<llvm::Constant>(MipCount)) {   /* madeira-bcd: gow experiments */
+    auto *MipOk = ir.CreateICmpULT(Level, MipCount);
+    X = ir.CreateSelect(MipOk, X, ir.getInt32(0));
+    Y = ir.CreateSelect(MipOk, Y, ir.getInt32(0));
+    if (Tex->Logical == Texture::texture3d)
+      Z = ir.CreateSelect(MipOk, Z, ir.getInt32(0));
+  }
   switch (resinfo.modifier) {
   case InstResourceInfo::M::none: {
     X = air.CreateConvertToFloat(X);
@@ -2533,10 +2586,13 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
   if (Tex) {
     llvm::Value *Address = nullptr;
     llvm::Value *ArrayIndex = nullptr;
+    llvm::Value *MadeiraOk = nullptr;   /* madeira-bcd: gow experiments -- atomic bounds */
 
     switch (Tex->Logical) {
     case Texture::texture_buffer:
       Address = LoadOperand(atomic.dst_address, kMaskComponentX);
+      if (madeira_gow::bounds_extra())
+        MadeiraOk = ir.CreateICmpULT(Address, DecodeTextureBufferElement(Tex->Metadata));
       Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
       break;
     case Texture::texture1d:
@@ -2561,8 +2617,13 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
     default:
       return;
     }
-    auto Value =
-        air.CreateAtomicRMW(Tex->Texture, Tex->Handle, Op, Address, LoadOperand(atomic.src, kMaskAll), ArrayIndex);
+    if (madeira_gow::bounds_extra() && !MadeiraOk) {
+      llvm::Value *NoLOD = nullptr;
+      MadeiraOk = TextureAccessInBounds(air, ir, *Tex, Address, ArrayIndex, NoLOD);
+    }
+    auto Value = madeira_guarded(air, ir, MadeiraOk, [&]() -> llvm::Value * {
+      return air.CreateAtomicRMW(Tex->Texture, Tex->Handle, Op, Address, LoadOperand(atomic.src, kMaskAll), ArrayIndex);
+    });
     StoreOperand(atomic.dst_original, Value);
     return;
   }
@@ -2591,10 +2652,13 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
   if (Tex) {
     llvm::Value *Address = nullptr;
     llvm::Value *ArrayIndex = nullptr;
+    llvm::Value *MadeiraOk = nullptr;   /* madeira-bcd: gow experiments -- atomic bounds */
 
     switch (Tex->Logical) {
     case Texture::texture_buffer:
       Address = LoadOperand(atomic.dst_address, kMaskComponentX);
+      if (madeira_gow::bounds_extra())
+        MadeiraOk = ir.CreateICmpULT(Address, DecodeTextureBufferElement(Tex->Metadata));
       Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
       break;
     case Texture::texture1d:
@@ -2619,10 +2683,17 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
     default:
       return;
     }
-    auto [Value, Flag_DISCARDED] = air.CreateAtomicCmpXchg(
-        Tex->Texture, Tex->Handle, Address, LoadOperand(atomic.src0, kMaskAll), LoadOperand(atomic.src1, kMaskAll),
-        ArrayIndex
-    );
+    if (madeira_gow::bounds_extra() && !MadeiraOk) {
+      llvm::Value *NoLOD = nullptr;
+      MadeiraOk = TextureAccessInBounds(air, ir, *Tex, Address, ArrayIndex, NoLOD);
+    }
+    auto Value = madeira_guarded(air, ir, MadeiraOk, [&]() -> llvm::Value * {
+      auto [V, Flag_DISCARDED] = air.CreateAtomicCmpXchg(
+          Tex->Texture, Tex->Handle, Address, LoadOperand(atomic.src0, kMaskAll), LoadOperand(atomic.src1, kMaskAll),
+          ArrayIndex
+      );
+      return V;
+    });
     StoreOperand(atomic.dst, Value);
     return;
   }
@@ -3025,7 +3096,7 @@ Converter::CreateGEPInt32WithBoundCheck(AtomicBufferResourceHandle &Buffer, llvm
 
 std::unique_ptr<llvm::IRBuilder<>::FastMathFlagGuard>
 Converter::UseFastMath(bool OptOut) {
-  if (OptOut)
+  if (OptOut || madeira_gow::precise_math())   /* madeira-bcd: gow experiments */
     return nullptr;
   auto Guard = std::make_unique<llvm::IRBuilder<>::FastMathFlagGuard>(ir);
   llvm::FastMathFlags FMF;
