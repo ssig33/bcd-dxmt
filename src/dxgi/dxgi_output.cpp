@@ -394,8 +394,21 @@ public:
         continue;
 
       // Skip modes with incompatible formats
-      if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat))
-        continue;
+      if (devMode.bitsPerPixel != GetMonitorFormatBpp(EnumFormat)) {
+        /* madeira-bcd: mode list any bpp (night round 2026-11-11, Crash Bandicoot N. Sane Trilogy): opt-in, env.DXMT_MODE_LIST_ANY_BPP = 1. */
+        static const bool anyBpp = [] {
+          const std::string v = env::getEnvVar("DXMT_MODE_LIST_ANY_BPP");
+          return !v.empty() && v != "0";
+        }();
+        if (!anyBpp)
+          continue;
+        static std::atomic<unsigned> admitted{0};
+        unsigned an = admitted.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (an <= 4)
+          Logger::warn(str::format("[dxgi-modes] madeira-bcd any-bpp #", an, ": format ", unsigned(EnumFormat), " wants ",
+              GetMonitorFormatBpp(EnumFormat), " bpp, the monitor's ", devMode.width, "x", devMode.height, " mode has ",
+              devMode.bitsPerPixel, ": listed"));
+      }
 
       if (pDesc != nullptr) {
         DXGI_MODE_DESC1 mode = ConvertDisplayMode(devMode);
