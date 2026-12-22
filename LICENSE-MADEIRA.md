@@ -342,3 +342,372 @@ combination, but need not include the source code of those Apple libraries.
 This permission does not extend to those libraries, which remain subject to
 Apple's own licence terms. You may remove this additional permission from
 copies you convey, as GPL-3.0 section 7 allows.
+
+## Changes from BCD's build-time scripts
+
+BCD 0.1.1023 (https://github.com/ssig33/bcd-games, commit `d1415bbc`) changed this tree at build time with scripts in its
+`tools/`. Each of those changes is a commit here whose message ends with `Origin: tools/<script> of BCD 0.1.1023`. Under
+each script are its commits and its header as it stood in BCD 0.1.1023. A script without a header carried none; that
+repository's `LICENSE`, `LICENSE-EXCEPTION.md` and `LICENSE-BCD.md` apply to it. Third-party portions are also listed in
+that repository's `THIRD-PARTY-NOTICES.md`.
+
+- `patch-airconv-d9-psize-topology.py`: `1ec14448fb` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-airconv-dec3n.py`: `80d5516267` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-airconv-float-experiments.py`: `e343921fbf` (`bcd/main`)
+- `patch-airconv-gow-experiments.py`: `8af921d1fe` (`bcd/main`)
+- `patch-airconv-gs-input-siv.py`: `21fddc59c8` (`bcd/main`)
+- `patch-airconv-gs-instance-id.py`: `011196f70e` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-d3d11-src-all-arch.py`: `e13ce94ec6` (`bcd/d3d11-src`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-d3d11-src-lsfg-bridge.py`: `b78dca08fc` (`bcd/d3d11-src`)
+
+  > SPDX-License-Identifier: GPL-3.0-or-later
+  > Copyright (C) 2026 The Porthole authors. The file this script writes (d3d11_lsfg_bridge.cpp) and the code it puts into
+  > d3d11_fence.cpp, d3d11_fence.hpp and d3d11.def were taken from https://github.com/tylerkaska112/Porthole (commit 99ec315:
+  > patches/0191-lossless-scaling-d3d12-bridge-dxmt.patch) under GPL-3.0-or-later with the Madeira Converter Exception. Modified by
+  > BCD (thebcd69), November 2026: made a patch script for d3d11-src.dll's copy of the sources. See THIRD-PARTY-NOTICES.md.
+
+- `patch-d3d11-src-metallib.py`: `fe1ef75879` (`bcd/d3d11-src`), `3a0c1e5170` (`bcd/d3d9-x64`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxgi-composition.py`: `95f9659563` (`bcd/dxgi-src`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxgi-modes-any-bpp.py`: `7872a5d41c` (`bcd/dxgi-src`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-airconv-unhandled-op.py`: `da97e57bfb` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-bc-half.py`: `32ad2d598a` (`bcd/d3d11-src`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-buffer-rtv.py`: `ba7cfe8d27` (`bcd/d3d11-src`), `9d918718d2` (`bcd/main`)
+- `patch-dxmt-copy-structure-count.py`: `d692761540` (`bcd/d3d11-src`), `69263c1846` (`bcd/main`)
+- `patch-dxmt-d11-graphics-pso-failed.py`: `c4a74fb86c` (`bcd/d3d11-src`), `874a40457a` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d11-local-share-nomach.py`: `42c935d3d7` (`bcd/d3d11-src`), `1d2edfb5b3` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d11-query-park.py`: `e9b8da535c` (`bcd/d3d11-src`), `27a16fea63` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+  > Portions copyright 2026 Dragooon: code taken from https://github.com/willfaust/dxmt (pull request #58, commit 3dacbe5b: parking a burst of
+  > GetData polls on an event query) under GPL-3.0-or-later with the Madeira Converter Exception and modified for BCD in November 2026.
+  > BCD's terms above do not apply to those lines. See THIRD-PARTY-NOTICES.md.
+
+- `patch-dxmt-d11-query-stuck.py`: `b174ed52ab` (`bcd/d3d11-src`), `718efee561` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d11-swapchain-rotation.py`: `8923f97414` (`bcd/d3d11-src`), `b066037e35` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d3d11-blend-state.py`: `a8efffe738` (`bcd/d3d11-src`), `e2d50b6716` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d3d11-fault-info.py`: `76564881d4` (`bcd/d3d11-src`), `565203acf6` (`bcd/main`)
+- `patch-dxmt-d3d9-query-park.py`: `34c15f6a51` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-batch-safety.py`: `f5c09a066c` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-ib-range.py`: `5512f31e3b` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-lock-stats.py`: `88dc7480f6` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-query-stuck.py`: `1ebdfb8566` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-sm3-vs-interface.py`: `00d240aefd` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-texfmt-log.py`: `44b80cbe70` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-d9-vb-range.py`: `d281564451` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-frames-made.py`: `8ffe398d0a` (`bcd/d3d11-src`), `cd9701dd4e` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-fullscreen-extent.py`: `ae1c946b9a` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-internal-texture-limit.py`: `1c6bc16a05` (`bcd/d3d11-src`), `239f5d8c72` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply. See LICENSE-BCD.md.
+
+- `patch-dxmt-layer-format.py`: `c1ef194285` (`bcd/d3d11-src`), `47852a9679` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-lsfg.py`: `cc76c4174c` (`bcd/d3d11-src`), `b123b13819` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-or-later
+  > Copyright (C) 2026 The Porthole authors. The file this script writes (d3d11_lsfg.hpp) and the code it puts into
+  > d3d11_swapchain.cpp were taken from https://github.com/tylerkaska112/Porthole (commit 99ec315: patches 0189, 0191 and 0197)
+  > under GPL-3.0-or-later with the Madeira Converter Exception. Modified by BCD (thebcd69), November 2026: made a patch script,
+  > BCD's folder in the prefix, the log marker, and the present state of a frame without generated frames is taken where it always
+  > was. The pass layout in d3d11_lsfg.hpp follows lsfg-vk 1.0.0 (MIT, Copyright (c) 2025 lsfg-vk; LICENSES/MIT-lsfg-vk.txt).
+  > See THIRD-PARTY-NOTICES.md.
+
+- `patch-dxmt-metal-atomics.py`: `546cfd6639` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 Paulo Eduardo Correa (pauloec); thebcd69/bcd-games#43
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+  > Taken from thebcd69/bcd-games pull request #43 by Paulo Eduardo Correa (2026-11-04). Modified by BCD (thebcd69), 2026-11-11: --if-needed.
+  > Portions copyright 2026 Henrique Rocha (iqui27): the iPhone Duo tabletop pose, from thebcd69/bcd-games pull request #31; GPL-3.0-only, modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
+
+- `patch-dxmt-srv-getdesc-mips.py`: `b8974bbe7f` (`bcd/d3d11-src`), `917e829e62` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-tess-pso-failed.py`: `f768ef3cbb` (`bcd/d3d11-src`), `f936ed2fab` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-texture-limit.py`: `2cca1e4ad9` (`bcd/d3d11-src`), `e91e065856` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-update-subresource-staging.py`: `bf80926898` (`bcd/d3d11-src`), `c6acece1eb` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-view-private-ref.py`: `af1637174c` (`bcd/d3d11-src`), `e6f454a6d3` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-wsi-tiny-fullscreen.py`: `38f6629f43` (`bcd/d3d11-src`), `bc038dc858` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-dxmt-x64-swapchain-entry.py`: `561a9e4328` (`bcd/d3d11-src`), `5c11de3169` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-or-later
+  > Copyright 2026 Bogdan Seniuc
+  > Taken by BCD (thebcd69) from https://github.com/thebcd69/bcd-games (pull request #55 by bogsen), November 2026. See THIRD-PARTY-NOTICES.md.
+
+- `patch-winemetal-buffer-errors.py`: `a6bcf264ce` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-cache-spi-weak.py`: `2647d6a112` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-ctl-gpu-time-wow64.py`: `22945932b0` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-frame-ring.py`: `188ff06a7b` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-framegen-ios26.py`: `50784d7cd7` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-framegen-live.py`: `35494d7140` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > Portions copyright 2026 The Porthole authors: code taken from https://github.com/tylerkaska112/Porthole (commit 99ec315, patches 0135 to 0138)
+  > under GPL-3.0-or-later and modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
+
+- `patch-winemetal-frames-made.py`: `f3d6e7ddfc` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-gl-present.py`: `d63f653a46` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-gpu-error-info.py`: `902c8a606d` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-gpu-span.py`: `68a329e8e2` (`bcd/main`)
+- `patch-winemetal-gpu-stall.py`: `d57e4af3f8` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-gpu-trace.py`: `639f4550ab` (`bcd/main`)
+- `patch-winemetal-headroom-zero.py`: `f7c19a90b3` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-heap-untracked.py`: `762365e9ab` (`bcd/main`)
+- `patch-winemetal-lsfg-pacing.py`: `89b6d8093d` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-lum-probe.py`: `2af9db2e27` (`bcd/main`)
+- `patch-winemetal-mtl-tex-fail.py`: `cc0045df32` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-pause-inactive.py`: `58795a9a75` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-postfx.py`: `6121596bd9` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-present-fx.py`: `7e093d287a` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > Portions copyright 2026 The Porthole authors: code taken from https://github.com/tylerkaska112/Porthole (commit 99ec315, patches 0189 and 0196)
+  > under GPL-3.0-or-later and modified for BCD in November 2026. See THIRD-PARTY-NOTICES.md.
+
+- `patch-winemetal-probe-safe-read.py`: `7f23e3edbc` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-readback-census.py`: `2ab64ad7aa` (`bcd/main`)
+- `patch-winemetal-residency-lock.py`: `dcd04326a8` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
+- `patch-winemetal-vt-interp.py`: `790b59c0fa` (`bcd/main`)
+
+  > SPDX-License-Identifier: GPL-3.0-only
+  > Copyright 2026 thebcd69 (BCD)
+  > BCD Material: additional terms under GPL-3.0 section 7 apply; see LICENSE-BCD.md.
+
