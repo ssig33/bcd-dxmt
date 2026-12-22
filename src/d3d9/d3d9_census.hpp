@@ -204,6 +204,11 @@ void queryIssued();                   /* Issue(D3DISSUE_END) on EVENT/OCCLUSION 
 void queryFlushed();                  /* GetData committed the issuing chunk  */
 void queryPoll(bool complete, bool parked);
 void queryCompleted(uint64_t issue_to_complete_ns, uint32_t polls);
+/* madeira-bcd d3d9-query-park-v1 (round 624, Far Cry 2; tools/patch-dxmt-d3d9-query-park.py): with MADEIRA_FRAME_STATS on, the
+ * time GetData spent parked on the GPU fence and the spread of issue-to-complete, on a third [d3d9-query] line. queryParkClock()
+ * says whether to time the park (read once); queryParkedNs adds one park's duration. */
+bool queryParkClock();
+void queryParkedNs(uint64_t ns);
 
 /* MADEIRA [d3d9-last]: the last-call ring.
  *

@@ -311,7 +311,14 @@ MTLD3D9Query::GetData(void *pData, DWORD dwSize, DWORD dwGetDataFlags) {
   // in CommandChunk::reset) and only then signals cpu_coherent to N, so
   // CoherentSeqId() >= m_event_seq is exactly "the work this query was issued
   // behind is done" for EVENT and OCCLUSION alike.
+  /* madeira-bcd d3d9-query-park-v1: with MADEIRA_FRAME_STATS the park is timed for the [d3d9-query] line */
+  const uint64_t park_t0 = census::queryParkClock()
+      ? (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()
+      : 0;
   bool ready = m_device->dxmtQueue().WaitCPUFenceBounded(park_seq, kPollParkNanos);
+  if (park_t0)
+    census::queryParkedNs((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() - park_t0);
   if (!ready) {
     census::queryPoll(false, true);
     return S_FALSE;

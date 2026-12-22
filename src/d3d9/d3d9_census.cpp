@@ -142,6 +142,13 @@ std::atomic<uint32_t> g_q_flushed;
 std::atomic<uint32_t> g_q_completions;
 std::atomic<uint64_t> g_q_latency_ns;
 std::atomic<uint32_t> g_q_latency_max_us;
+/* madeira-bcd d3d9-query-park-v1: parked time and a 0.5 ms histogram of issue-to-complete (the last bucket: 64 ms and more). */
+constexpr unsigned kQueryLatBuckets = 129;
+std::atomic<uint64_t> g_q_park_ns;
+std::atomic<uint32_t> g_q_lat_hist[kQueryLatBuckets];
+std::atomic<int> g_q_park_clock{-1};   /* -1 unread, 0 off, 1 on */
+uint64_t g_prev_q_park_ns;
+uint32_t g_prev_q_lat_hist[kQueryLatBuckets];
 
 /* MADEIRA [bc-decode]: see d3d9_census.hpp. Global relaxed atomics rather than
  * the per-thread block the 317 method counters use: a decode is a whole
@@ -324,6 +331,34 @@ void reportQueries(uint32_t frames) {
   uint32_t w_done = done - g_prev_q_completions;
   uint64_t w_latency = latency - g_prev_q_latency_ns;
 
+  /* madeira-bcd d3d9-query-park-v1: this window's parked time and latency histogram (MADEIRA_FRAME_STATS only) */
+  const bool w_park_on = queryParkClock();
+  uint64_t w_park_ns = 0;
+  uint32_t w_hist[kQueryLatBuckets] = {}, w_hist_total = 0;
+  if (w_park_on) {
+    uint64_t park = g_q_park_ns.load(std::memory_order_relaxed);
+    w_park_ns = park - g_prev_q_park_ns;
+    g_prev_q_park_ns = park;
+    for (unsigned k = 0; k < kQueryLatBuckets; k++) {
+      uint32_t c = g_q_lat_hist[k].load(std::memory_order_relaxed);
+      w_hist[k] = c - g_prev_q_lat_hist[k];
+      g_prev_q_lat_hist[k] = c;
+      w_hist_total += w_hist[k];
+    }
+  }
+  /* the upper edge (ms) of the bucket that holds percentile p of this window's completions */
+  auto w_pct = [&](uint32_t p) -> double {
+    uint32_t want = (uint32_t)(((uint64_t)w_hist_total * p + 99) / 100), seen = 0;
+    if (!want)
+      want = 1;
+    for (unsigned k = 0; k < kQueryLatBuckets; k++) {
+      seen += w_hist[k];
+      if (seen >= want)
+        return (double)(k + 1) * 0.5;
+    }
+    return (double)kQueryLatBuckets * 0.5;
+  };
+
   if (!w_issued && !w_polls) {
     qline("no query traffic this window");
   } else {
@@ -333,6 +368,11 @@ void reportQueries(uint32_t frames) {
     qline("completions=%u polls_per_completion=%.1f issue_to_complete_avg=%.1fus worst_ever=%uus", w_done,
           w_done ? (double)w_polls / (double)w_done : 0.0, w_done ? (double)w_latency / (double)w_done / 1000.0 : 0.0,
           worst);
+    if (w_park_on)
+      qline("parked %.2f ms/f in the fence wait (%.0f ms this window) | issue_to_complete p50 <=%.1fms p90 <=%.1fms p99 <=%.1fms%s",
+            frames ? (double)w_park_ns / 1e6 / (double)frames : 0.0, (double)w_park_ns / 1e6,
+            w_hist_total ? w_pct(50) : 0.0, w_hist_total ? w_pct(90) : 0.0, w_hist_total ? w_pct(99) : 0.0,
+            w_hist[kQueryLatBuckets - 1] ? " (some 64 ms or more)" : "");
   }
 
   g_prev_q_issued = issued;
@@ -647,11 +687,30 @@ void queryPoll(bool complete, bool parked) {
     bump(c->q_polls_parked);
 }
 
+/* madeira-bcd d3d9-query-park-v1: MADEIRA_FRAME_STATS as the [frame] instrument reads it (set and not "0": on), once. */
+bool queryParkClock() {
+  int on = g_q_park_clock.load(std::memory_order_relaxed);
+  if (on < 0) {
+    std::string v = env::getEnvVar("MADEIRA_FRAME_STATS");
+    on = (!v.empty() && v != "0") ? 1 : 0;
+    g_q_park_clock.store(on, std::memory_order_relaxed);
+  }
+  return on == 1;
+}
+
+void queryParkedNs(uint64_t ns) {
+  g_q_park_ns.fetch_add(ns, std::memory_order_relaxed);
+}
+
 void queryCompleted(uint64_t issue_to_complete_ns, uint32_t polls) {
   (void)polls;
   g_q_completions.fetch_add(1, std::memory_order_relaxed);
   g_q_latency_ns.fetch_add(issue_to_complete_ns, std::memory_order_relaxed);
   uint32_t us = (uint32_t)(issue_to_complete_ns / 1000u);
+  if (queryParkClock()) {   /* madeira-bcd d3d9-query-park-v1 */
+    unsigned b = us / 500u;
+    g_q_lat_hist[b < kQueryLatBuckets ? b : kQueryLatBuckets - 1].fetch_add(1, std::memory_order_relaxed);
+  }
   uint32_t prev = g_q_latency_max_us.load(std::memory_order_relaxed);
   while (us > prev && !g_q_latency_max_us.compare_exchange_weak(prev, us, std::memory_order_relaxed))
     ;
