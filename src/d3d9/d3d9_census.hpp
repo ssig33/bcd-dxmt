@@ -200,6 +200,11 @@ void bufferRefresh(unsigned kind, uint64_t bytes);
 uint64_t bcDecodeClockNs();
 void bcDecode(bool is_base_level, uint64_t in_bytes, uint64_t out_bytes, uint64_t ns);
 
+/* madeira-bcd d9-texfmt-v1 (round 624; tools/patch-dxmt-d9-texfmt-log.py): a texture of kind 0 (2D), 1 (cube) or 2 (volume) was
+ * asked for with this format, pool and usage and lowered to this Metal pixel format (0: none, the create fails). [d3d9-tex-fmt]
+ * the first time a (kind, format, pool, usage) is seen and at its 100th and 1000th creation, 40 lines at most. */
+void textureFormat(unsigned kind, unsigned format, unsigned pool, unsigned usage, unsigned metal, unsigned width, unsigned height,
+                   unsigned depth, unsigned levels);
 void queryIssued();                   /* Issue(D3DISSUE_END) on EVENT/OCCLUSION */
 void queryFlushed();                  /* GetData committed the issuing chunk  */
 void queryPoll(bool complete, bool parked);

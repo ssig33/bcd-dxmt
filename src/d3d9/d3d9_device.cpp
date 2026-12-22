@@ -3046,6 +3046,8 @@ MTLD3D9Device::CreateTexture(
   // so it is correctness-neutral; shrinking it is a deferred memory tidy.
   if (IsNullFormat(Format) && (Usage & D3DUSAGE_RENDERTARGET))
     pixelFormat = WMTPixelFormatBGRA8Unorm;
+  census::textureFormat(0, (unsigned)Format, (unsigned)Pool, (unsigned)Usage, (unsigned)pixelFormat, Width, Height, 1,
+                        Levels);   /* madeira-bcd d9-texfmt-v1 */
   // Packed-YUV formats have no Metal pixel format but are creatable as a
   // CPU-only SCRATCH mirror; the texture-less branch below builds them. Let
   // them past the unsupported-format reject (any other pool stays
@@ -3290,6 +3292,8 @@ MTLD3D9Device::CreateVolumeTexture(
   // formats IsVolumeTextureFormat accepts, which all lower to a valid Metal
   // pixel format, so no reject is needed here.
   WMTPixelFormat pixelFormat = D3DFormatToMetal(Format, D3D9FormatUsage::SampleableTexture);
+  census::textureFormat(2, (unsigned)Format, (unsigned)Pool, (unsigned)Usage, (unsigned)pixelFormat, Width, Height, Depth,
+                        Levels);   /* madeira-bcd d9-texfmt-v1 */
 
   WMTTextureInfo info{};
   info.pixel_format = pixelFormat;
@@ -3388,6 +3392,8 @@ MTLD3D9Device::CreateCubeTexture(
   else if (Usage & D3DUSAGE_DEPTHSTENCIL)
     formatUsage = D3D9FormatUsage::DepthStencil;
   WMTPixelFormat pixelFormat = D3DFormatToMetal(Format, formatUsage);
+  census::textureFormat(1, (unsigned)Format, (unsigned)Pool, (unsigned)Usage, (unsigned)pixelFormat, EdgeLength, EdgeLength, 6,
+                        Levels);   /* madeira-bcd d9-texfmt-v1 */
   // 'NULL' FOURCC render-target cube: CheckDeviceFormat advertises NULL for
   // cube RTs (the TEXTURE/CUBETEXTURE branch), so back it with BGRA8 like the
   // 2D path to keep caps and create consistent. The desc keeps D3DFMT_NULL.
