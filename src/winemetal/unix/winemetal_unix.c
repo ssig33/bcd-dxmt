@@ -4745,6 +4745,14 @@ static int madeira_fg_enabled(void) {
   if (g_fg_on < 0) {
     const char *e = getenv("MADEIRA_FRAMEGEN");
     g_fg_on = (e && *e && *e != '0') ? 1 : 0;
+    if (g_fg_on) {   /* madeira-bcd: frame generation below iOS 26 (tools/patch-winemetal-framegen-ios26.py) */
+      if (@available(iOS 26.0, macOS 26.0, *)) {
+      } else {
+        g_fg_on = 0;
+        dprintf(STDERR_FILENO, "[framegen] MADEIRA_FRAMEGEN is set, but MetalFX frame interpolation needs iOS 26 -- off; "
+                               "the layer and the presents stay as without it\n");
+      }
+    }
     if (g_fg_on)
       dprintf(STDERR_FILENO, "[framegen] ON (MADEIRA_FRAMEGEN): MetalFX frame interpolation between game frames\n");
   }
