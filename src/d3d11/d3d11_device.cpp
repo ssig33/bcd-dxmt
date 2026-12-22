@@ -355,6 +355,17 @@ public:
     if (pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILED)
       return E_INVALIDARG; // not supported yet
 
+    /* madeira-bcd: texture limit (night round 2026-11-11, G10 S9): Direct3D 11 refuses a 1D texture over 16384 texels or 2048 slices with E_INVALIDARG;
+     * Metal aborts the process on it. */
+    if (pDesc->Width > 16384u || pDesc->ArraySize > 2048u) {
+      static std::atomic<unsigned> refused{0};
+      unsigned n = ++refused;
+      if (n <= 8 || !(n & (n - 1)))
+        ERR("[dxmt-tex-limit] CreateTexture1D refused ", pDesc->Width, " array=", pDesc->ArraySize, " mips=", pDesc->MipLevels,
+            " format=", (unsigned)pDesc->Format, " bind=0x", str::format(std::hex, pDesc->BindFlags), " misc=0x", str::format(std::hex, pDesc->MiscFlags));
+      return E_INVALIDARG;
+    }
+
     try {
       switch (pDesc->Usage) {
       case D3D11_USAGE_DEFAULT:
@@ -1113,6 +1124,27 @@ public:
     if ((pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILED))
       return E_INVALIDARG; // not supported yet
 
+    /* madeira-bcd: texture limit (night round 2026-11-11, G10 S9: The Witness, Tomb Raider, Transformers, Danganronpa): Direct3D 11 refuses a 2D texture
+     * over 16384 texels in a dimension or 2048 slices with E_INVALIDARG; Metal aborts the process on it. prev= are the last three
+     * requests that passed (the origin of the garbage sizes is not known: 0x80000000 + n, a window left at CW_USEDEFAULT is the suspect). */
+    {
+      static std::atomic<uint64_t> prev_sizes[3];
+      static std::atomic<unsigned> prev_count{0};
+      if (pDesc->Width > 16384u || pDesc->Height > 16384u || pDesc->ArraySize > 2048u) {
+        static std::atomic<unsigned> refused{0};
+        unsigned n = ++refused;
+        if (n <= 8 || !(n & (n - 1))) {
+          unsigned p = prev_count.load();
+          uint64_t a = prev_sizes[(p + 0) % 3], b = prev_sizes[(p + 1) % 3], c = prev_sizes[(p + 2) % 3];
+          ERR("[dxmt-tex-limit] CreateTexture2D refused ", pDesc->Width, "x", pDesc->Height, " array=", pDesc->ArraySize, " mips=", pDesc->MipLevels,
+              " format=", (unsigned)pDesc->Format, " bind=0x", str::format(std::hex, pDesc->BindFlags), " misc=0x", str::format(std::hex, pDesc->MiscFlags),
+              " prev=", (uint32_t)(a >> 32), "x", (uint32_t)a, ",", (uint32_t)(b >> 32), "x", (uint32_t)b, ",", (uint32_t)(c >> 32), "x", (uint32_t)c);
+        }
+        return E_INVALIDARG;
+      }
+      prev_sizes[prev_count++ % 3] = ((uint64_t)pDesc->Width << 32) | pDesc->Height;
+    }
+
     BCCensusRecord(pDesc, pInitialData);   /* ml652: read-only, no behaviour change */
 
     try {
@@ -1150,6 +1182,17 @@ public:
 
     if ((pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILED))
       return E_INVALIDARG; // not supported yet
+
+    /* madeira-bcd: texture limit (night round 2026-11-11, G10 S9): Direct3D 11 refuses a 3D texture over 2048 texels in a dimension with E_INVALIDARG;
+     * Metal aborts the process on it. */
+    if (pDesc->Width > 2048u || pDesc->Height > 2048u || pDesc->Depth > 2048u) {
+      static std::atomic<unsigned> refused{0};
+      unsigned n = ++refused;
+      if (n <= 8 || !(n & (n - 1)))
+        ERR("[dxmt-tex-limit] CreateTexture3D refused ", pDesc->Width, "x", pDesc->Height, "x", pDesc->Depth, " mips=", pDesc->MipLevels,
+            " format=", (unsigned)pDesc->Format, " bind=0x", str::format(std::hex, pDesc->BindFlags), " misc=0x", str::format(std::hex, pDesc->MiscFlags));
+      return E_INVALIDARG;
+    }
 
     try {
       switch (pDesc->Usage) {
