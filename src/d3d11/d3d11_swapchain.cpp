@@ -14,6 +14,8 @@
 #include "log/log.hpp"
 #include "d3d11_resource.hpp"
 #include "d3d11_device.hpp"
+#include "d3d11_lsfg.hpp"   /* madeira-bcd: lsfg (tools/patch-dxmt-lsfg.py) */
+#include <optional>
 #include "util_cpu_fence.hpp"
 #include "util_env.hpp"
 #include "util_string.hpp"
@@ -520,6 +522,9 @@ public:
     // CreateDeviceTexture2D returns public reference, change to private one here
     backbuffer_->AddRefPrivate();
     backbuffer_->Release();
+    lsfg_.reset();      /* madeira-bcd: lsfg: the passes are sized for the old back buffer */
+    upscaled_generated_.clear();
+    lsfg_dead_ = false;
 
     if constexpr (EnableMetalFX) {
       D3D11_TEXTURE2D_DESC1 upscaled_desc_ = backbuffer_desc_;
@@ -800,6 +805,17 @@ public:
     if (should_exit_fs)
       SetFullscreenState(FALSE, nullptr);
 
+    /* madeira-bcd: lsfg: the pictures to show before this frame (none unless the app set MADEIRA_LSFG_CTL) */
+    std::vector<Rc<Texture>> lsfg_frames;
+    LsfgBeforePresent(lsfg_frames);
+    std::vector<Rc<Texture>> lsfg_upscaled;   /* with the MetalFX scaler on: where each generated frame is enlarged to */
+    if constexpr (EnableMetalFX) {
+      for (size_t i = 0; i < lsfg_frames.size(); i++) {
+        if (!EnsureUpscaledGenerated(i, lsfg_frames[i])) { lsfg_frames.clear(); lsfg_upscaled.clear(); break; }
+        lsfg_upscaled.push_back(upscaled_generated_[i]->texture());
+      }
+    }
+
     std::unique_lock<d3d11_device_mutex> lock(device_->mutex);
 
     device_context_->PrepareFlush();
@@ -832,6 +848,34 @@ public:
      * adds the blit. */
     if (commit_before_present_ && cmd_queue.CurrentChunk()->hasCommands())
       device_context_->Commit();
+    /* madeira-bcd: lsfg: every generated frame is presented from a command buffer of its own, committed before the next is built. The encode thread takes a drawable while it
+     * builds a command buffer and the drawable only goes to the screen when that buffer is committed; the layer has three, one of them on the screen. All the frame's
+     * presents in one buffer therefore needed one drawable more than there are as soon as two frames were added, and the next one waited for the layer's timeout
+     * (the game ran at 3 FPS); with one added, the real frame waited for the screen to give the first one back.
+     * BCD: the present state is taken here only for a frame that has generated pictures (they and the frame share it); a frame without takes it below, where it always did. */
+    std::optional<Presenter::PresentState> lsfg_state;
+    if (!lsfg_frames.empty()) {
+      if (target_)
+        presenter->changeGammaRamp(static_cast<MTLDXGIOutput *>(target_.ptr())->GetGammaRamp());   /* as below: before the state is taken */
+      lsfg_state.emplace(presenter->synchronizeLayerProperties());
+      for (size_t i = 0; i < lsfg_frames.size(); i++) {
+        auto generated_chunk = cmd_queue.CurrentChunk();
+        if constexpr (EnableMetalFX) {
+          if (i >= lsfg_upscaled.size()) break;
+          generated_chunk->emitcc([
+            this, vsync_duration, meta = lsfg_state->metadata, scaler = (lsfg_gen_own_scaler_ ? this->metalfx_scaler_gen : this->metalfx_scaler), src = lsfg_frames[i], dst = lsfg_upscaled[i]
+          ](ArgumentEncodingContext &ctx) mutable {
+            ctx.upscale(src, dst, scaler);
+            ctx.present(dst, presenter, vsync_duration, meta);
+          });
+        } else {
+          generated_chunk->emitcc([this, vsync_duration, meta = lsfg_state->metadata, src = lsfg_frames[i]](ArgumentEncodingContext &ctx) mutable {
+            ctx.present(src, presenter, vsync_duration, meta);
+          });
+        }
+        device_context_->Commit();
+      }
+    }
     auto chunk = cmd_queue.CurrentChunk();
     chunk->signal_frame_latency_fence_ = cmd_queue.CurrentFrameSeq();
     if (target_) {
@@ -843,7 +887,8 @@ public:
         this, vsync_duration, backbuffer = backbuffer_->texture(),
         sync_state = SyncFrame(++presentation_count_),
         upscaled = upscaled_backbuffer_->texture(),
-        scaler = this->metalfx_scaler, state = presenter->synchronizeLayerProperties()
+        scaler = this->metalfx_scaler,
+        state = lsfg_state ? std::move(*lsfg_state) : presenter->synchronizeLayerProperties()   /* madeira-bcd: lsfg: the state its generated frames were shown with */
       ](ArgumentEncodingContext &ctx) mutable {
         auto &scaler_info = ctx.currentFrameStatistics().last_scaler_info;
         scaler_info.type = ScalerType::Spatial;
@@ -858,7 +903,8 @@ public:
       });
     } else {
       chunk->emitcc([
-        this, vsync_duration, state = presenter->synchronizeLayerProperties(),
+        this, vsync_duration,
+        state = lsfg_state ? std::move(*lsfg_state) : presenter->synchronizeLayerProperties(),   /* madeira-bcd: lsfg: the state its generated frames were shown with */
         sync_state = SyncFrame(++presentation_count_),
         backbuffer = backbuffer_->texture()
       ](ArgumentEncodingContext &ctx) mutable {
@@ -882,6 +928,128 @@ public:
 
     return hr;
   };
+
+  /* madeira-bcd: lsfg (tools/patch-dxmt-lsfg.py; from Porthole's patches 0189, 0191 and 0197). */
+  /* The enlarged picture for generated frame `i` (MetalFX variant), made the way upscaled_backbuffer_ is. */
+  bool EnsureUpscaledGenerated(size_t i, Rc<Texture> &generated) {
+    /* With an sRGB back buffer the generated pictures are 16-bit floats (see lsfg::FrameGen), not the back buffer's format; the scaler of the game's own picture was
+     * made for that format and gave flickering garbage for every generated frame (2026-11-08, Schedule I with upscaling and frame generation). They get a scaler and enlarged
+     * pictures of their own in their own format; the presenter samples either the same way. */
+    auto gen_pf = generated->pixelFormat();
+    DXGI_FORMAT gen_fmt = lsfg_ ? lsfg_->generatedFormat() : backbuffer_desc_.Format;
+    bool own = gen_pf != backbuffer_->texture()->pixelFormat();
+    if (own && (!metalfx_scaler_gen || lsfg_gen_pf_ != gen_pf)) {
+      WMTFXSpatialScalerInfo info;
+      info.input_height = desc_.Height;
+      info.input_width = desc_.Width;
+      info.output_height = desc_.Height * scale_factor;
+      info.output_width = desc_.Width * scale_factor;
+      info.color_format = gen_pf;
+      info.output_format = gen_pf;
+      metalfx_scaler_gen = device_->GetMTLDevice().newSpatialScaler(info);
+      if (!metalfx_scaler_gen) return false;
+      lsfg_gen_pf_ = gen_pf;
+      upscaled_generated_.clear();
+    }
+    lsfg_gen_own_scaler_ = own;
+    while (upscaled_generated_.size() <= i) {
+      D3D11_TEXTURE2D_DESC1 d = backbuffer_desc_;
+      if (own) d.Format = gen_fmt;
+      d.Height *= scale_factor;
+      d.Width *= scale_factor;
+      Com<D3D11ResourceCommon> tex;
+      if (FAILED(dxmt::CreateDeviceTexture2D(device_, &d, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&tex))))
+        return false;
+      upscaled_generated_.push_back(std::move(tex));
+    }
+    return true;
+  }
+
+  /* Feeds this frame to the Lossless Scaling passes and returns the frames to show before it. Called before the device lock is taken
+   * (the passes go through the ordinary D3D11 interface, which takes it). Returns at once unless the app set MADEIRA_LSFG_CTL. */
+  void LsfgBeforePresent(std::vector<Rc<Texture>> &frames) {
+    auto &ctl = lsfg::control();
+    if (!ctl.available || !lsfg::processAllowed() || desc_.Width < 640 || desc_.Height < 360)
+      return;
+    auto now = std::chrono::steady_clock::now();
+    ctl.poll(now);
+    if (ctl.version != lsfg_version_) {   /* switched on or off, or a setting that needs the passes built again */
+      lsfg_version_ = ctl.version;
+      lsfg_.reset();
+      lsfg_dead_ = false;
+      lsfg_error_.clear();
+      lsfg_stat_t_ = now;
+      lsfg_stat_frames_ = lsfg_stat_made_ = lsfg_stat_fast_ = 0; lsfg_stat_cpu_ms_ = 0;
+      lsfg_dt_ = 0; lsfg_last_ = {};
+      if (!ctl.enabled) ctl.writeStatus("state=off\n");
+    }
+    if (!ctl.enabled)
+      return;
+    if (lsfg_dead_) {
+      if (now - lsfg_stat_t_ >= std::chrono::seconds(2)) { lsfg_stat_t_ = now; ctl.writeStatus("state=error\nmessage=" + lsfg_error_ + "\n"); }
+      return;
+    }
+    double dt = 0;
+    if (lsfg_last_.time_since_epoch().count() != 0)
+      dt = std::chrono::duration<double>(now - lsfg_last_).count();
+    lsfg_last_ = now;
+    if (dt > 0)
+      lsfg_dt_ = lsfg_dt_ > 0 ? lsfg_dt_ * 0.8 + std::min(dt, 0.16) * 0.2 : std::min(dt, 0.16);
+    if (!lsfg_) {
+      if (desc_.SampleDesc.Count > 1) {
+        lsfg_error_ = "this game uses a multisampled swap chain, which is not supported";
+        Logger::info("[lsfg] " + lsfg_error_);
+        lsfg_dead_ = true;
+        ctl.writeStatus("state=error\nmessage=" + lsfg_error_ + "\n");
+        return;
+      }
+      ctl.writeStatus("state=starting\n");
+      auto fg = std::make_unique<lsfg::FrameGen>(
+          device_, device_context_, backbuffer_desc_.Width, backbuffer_desc_.Height, backbuffer_desc_.Format, ctl.generated, ctl.flowDivisor, ctl.performance
+      );
+      if (!fg->ok()) {
+        lsfg_error_ = fg->error();
+        lsfg_dead_ = true;
+        lsfg_stat_t_ = now;
+        ctl.writeStatus("state=error\nmessage=" + lsfg_error_ + "\n");
+        return;
+      }
+      lsfg_ = std::move(fg);
+      lsfg_stat_t_ = now;
+      ctl.writeStatus("state=running\nmessage=waiting for the game to run slower than the screen\n");
+    }
+    double hz = ctl.screenHz > 0 ? ctl.screenHz : (init_refresh_rate_ < DBL_MAX ? init_refresh_rate_ : 60.0);
+    lsfg_stat_frames_++;
+    /* the screen has to be able to show the extra frames: a game already running near the screen's rate gets none (and no history is kept), unless asked for anyway */
+    bool can = lsfg_dt_ > 0 && dt <= 0.16 && (ctl.force || lsfg_dt_ >= ((double)lsfg_->generated() + 0.9) / hz);
+    if (!can) {
+      lsfg_->breakHistory();
+      lsfg_stat_fast_++;
+    } else {
+      std::vector<ID3D11Texture2D *> out;
+      auto t0 = std::chrono::steady_clock::now();
+      lsfg_->run(backbuffer_.ptr(), true, out);
+      lsfg_stat_cpu_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (!ctl.measure)   /* "measure only": the passes ran, nothing extra is shown */
+        for (auto *o : out)
+          frames.push_back(GetTexture(static_cast<ID3D11Resource *>(o)));
+      lsfg_stat_made_ += out.size();
+    }
+    double secs = std::chrono::duration<double>(now - lsfg_stat_t_).count();
+    if (secs >= 2.0) {
+      double passes = lsfg_stat_frames_ > lsfg_stat_fast_ ? lsfg_stat_cpu_ms_ / (double)(lsfg_stat_frames_ - lsfg_stat_fast_) : 0.0;
+      Logger::info(std::format(
+          "[lsfg] {:.1f} s: game {:.1f} fps (frame {:.1f} ms), generated {:.1f}/s, frames without ({}: screen {:.0f} Hz cannot show more), passes cost {:.2f} ms on the game thread per frame",
+          secs, lsfg_stat_frames_ / secs, lsfg_dt_ * 1000.0, lsfg_stat_made_ / secs, lsfg_stat_fast_, hz, passes
+      ));
+      ctl.writeStatus(std::format(
+          "state={}\ngame={:.1f}\ngenerated={:.1f}\nwithout={}\nframes={}\nscreen={:.0f}\ncost={:.2f}\nsize={}x{}\nflow={}x{}\n",
+          lsfg_stat_made_ ? "generating" : "running", lsfg_stat_frames_ / secs, lsfg_stat_made_ / secs, lsfg_stat_fast_, lsfg_stat_frames_, hz, passes,
+          lsfg_->width(), lsfg_->height(), (UINT)(lsfg_->width() / lsfg_->flowDivisor()), (UINT)(lsfg_->height() / lsfg_->flowDivisor())
+      ));
+      lsfg_stat_t_ = now; lsfg_stat_frames_ = lsfg_stat_made_ = lsfg_stat_fast_ = 0; lsfg_stat_cpu_ms_ = 0;
+    }
+  }
 
   void UpdateStatistics(const FrameStatisticsContainer& statistics, uint64_t frame_id) {
     hud.begin();
@@ -1172,7 +1340,22 @@ private:
   ModeSetGuard modeset_guard_;
   dxmt::mutex mutex_;
 
+  /* madeira-bcd: lsfg (tools/patch-dxmt-lsfg.py): Lossless Scaling frame generation (d3d11_lsfg.hpp). Off unless the app set MADEIRA_LSFG_CTL for this game. */
+  std::unique_ptr<lsfg::FrameGen> lsfg_;
+  std::vector<Com<D3D11ResourceCommon>> upscaled_generated_;   /* MetalFX variant: one enlarged picture per generated frame */
+  bool lsfg_dead_ = false;
+  uint32_t lsfg_version_ = ~0u;
+  std::string lsfg_error_;
+  std::chrono::steady_clock::time_point lsfg_last_{};
+  double lsfg_dt_ = 0;
+  std::chrono::steady_clock::time_point lsfg_stat_t_{};
+  uint64_t lsfg_stat_frames_ = 0, lsfg_stat_made_ = 0, lsfg_stat_fast_ = 0;
+  double lsfg_stat_cpu_ms_ = 0;
+
   std::conditional<EnableMetalFX, WMT::Reference<WMT::FXSpatialScaler>, std::monostate>::type metalfx_scaler;
+  WMT::Reference<WMT::FXSpatialScaler> metalfx_scaler_gen;   /* for generated pictures whose format is not the back buffer's */
+  WMTPixelFormat lsfg_gen_pf_ = WMTPixelFormatInvalid;
+  bool lsfg_gen_own_scaler_ = false;
   std::conditional<EnableMetalFX, Com<D3D11ResourceCommon>, std::monostate>::type upscaled_backbuffer_;
   float scale_factor = 1.0;
 };
