@@ -1,4 +1,5 @@
 #include "d3d11_swapchain.hpp"
+#include "madeira_graphics_entry.h"
 #include "com/com_guid.hpp"
 #include "config/config.hpp"
 #include "d3d11_private.h"
@@ -114,7 +115,7 @@ public:
 };
 
 template <bool EnableMetalFX>
-class MTLD3D11SwapChain final : public MTLDXGISubObject<IDXGISwapChain4, MTLD3D11Device> {
+class MTLD3D11SwapChain : public MTLDXGISubObject<IDXGISwapChain4, MTLD3D11Device> {
 public:
   MTLD3D11SwapChain(
       IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, IMTLDXGIDevice *pDXGIDevice,
@@ -246,7 +247,7 @@ public:
 
   HRESULT
   STDMETHODCALLTYPE
-  Present(UINT sync_interval, UINT flags) final {
+  Present(UINT sync_interval, UINT flags) override {
     return Present1(sync_interval, flags, nullptr);
   };
 
@@ -477,7 +478,7 @@ public:
   HRESULT
   STDMETHODCALLTYPE
   ResizeBuffers(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT Format,
-                UINT flags) final {
+                UINT flags) override {
     /* BufferCount ignored */
     if (Width == 0 || Height == 0) {
       wsi::getWindowSize(hWnd, &desc_.Width, &desc_.Height);
@@ -732,7 +733,7 @@ public:
   HRESULT
   STDMETHODCALLTYPE
   Present1(UINT SyncInterval, UINT PresentFlags,
-           const DXGI_PRESENT_PARAMETERS *pPresentParameters) final {
+           const DXGI_PRESENT_PARAMETERS *pPresentParameters) override {
     if (SyncInterval > 4)
       return DXGI_ERROR_INVALID_CALL;
 
@@ -1168,6 +1169,80 @@ private:
   float scale_factor = 1.0;
 };
 
+
+/* madeira x64 graphics swapchain begin */
+#if defined(__arm64ec__)
+template <bool EnableMetalFX>
+class MTLD3D11HookSwapChain final : public MTLD3D11SwapChain<EnableMetalFX> {
+  using Base = MTLD3D11SwapChain<EnableMetalFX>;
+public:
+  using Base::Base;
+  void InitializeEntries() {
+    void **original, **replacement = entry_vtable_ + 2;
+    void *object = static_cast<IDXGISwapChain4 *>(this);
+    __builtin_memcpy(&original, object, sizeof(original));
+    // 41 COM slots, two destructors, and two Itanium ABI header words.
+    for (unsigned i = 0; i < 45; ++i) entry_vtable_[i] = original[(int)i - 2];
+    for (unsigned slot : {8u, 13u, 22u, 39u})
+      entry_vtable_[2 + slot] = mad_x64_graphics_entry_pe(original[slot], &__ImageBase);
+    __builtin_memcpy(object, &replacement, sizeof(replacement));
+  }
+  MAD_X64_GRAPHICS_ENTRY HRESULT STDMETHODCALLTYPE Present(UINT sync, UINT flags) override;
+  MAD_X64_GRAPHICS_ENTRY HRESULT STDMETHODCALLTYPE Present1(
+      UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *params) override;
+  MAD_X64_GRAPHICS_ENTRY HRESULT STDMETHODCALLTYPE ResizeBuffers(
+      UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) override;
+  MAD_X64_GRAPHICS_ENTRY HRESULT STDMETHODCALLTYPE ResizeBuffers1(
+      UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+      const UINT *masks, IUnknown *const *queues) override;
+private:
+  void *entry_vtable_[45];
+};
+
+template <bool EnableMetalFX>
+HRESULT STDMETHODCALLTYPE MTLD3D11HookSwapChain<EnableMetalFX>::Present(UINT sync, UINT flags) {
+  return Base::Present(sync, flags);
+}
+template <bool EnableMetalFX>
+HRESULT STDMETHODCALLTYPE MTLD3D11HookSwapChain<EnableMetalFX>::Present1(
+    UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS *params) {
+  return Base::Present1(sync, flags, params);
+}
+template <bool EnableMetalFX>
+HRESULT STDMETHODCALLTYPE MTLD3D11HookSwapChain<EnableMetalFX>::ResizeBuffers(
+    UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) {
+  return Base::ResizeBuffers(count, width, height, format, flags);
+}
+template <bool EnableMetalFX>
+HRESULT STDMETHODCALLTYPE MTLD3D11HookSwapChain<EnableMetalFX>::ResizeBuffers1(
+    UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags,
+    const UINT *masks, IUnknown *const *queues) {
+  return Base::ResizeBuffers1(count, width, height, format, flags, masks, queues);
+}
+#endif
+
+template <bool EnableMetalFX>
+static IDXGISwapChain1 *CreatePatchableSwapChain(
+    IDXGIFactory1 *factory, MTLD3D11Device *device, IMTLDXGIDevice *dxgi_device,
+    HWND window, const DXGI_SWAP_CHAIN_DESC1 *desc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen) {
+#if defined(__arm64ec__)
+  if (mad_x64_graphics_entry_enabled()) {
+    auto *swap = new MTLD3D11HookSwapChain<EnableMetalFX>(
+        factory, device, dxgi_device, window, desc, fullscreen);
+    swap->InitializeEntries();
+    static std::atomic<bool> noted{false};
+    if (!noted.exchange(true))
+      Logger::info("[graphics-entry] x64 patchable D3D11 swapchain methods enabled (PE entries)");
+    return swap;
+  }
+#endif
+  return new MTLD3D11SwapChain<EnableMetalFX>(
+      factory, device, dxgi_device, window, desc, fullscreen);
+}
+/* madeira x64 graphics swapchain end */
+
+
 HRESULT
 CreateSwapChain(
     IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, HWND hWnd, const DXGI_SWAP_CHAIN_DESC1 *pDesc,
@@ -1195,7 +1270,7 @@ CreateSwapChain(
   }
   if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
     if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
-      *ppSwapChain = new MTLD3D11SwapChain<true>(
+      *ppSwapChain = CreatePatchableSwapChain<true>(
           pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
       );
       return S_OK;
@@ -1203,7 +1278,7 @@ CreateSwapChain(
       WARN("MetalFX spatial scaler is not supported on this device");
     }
   }
-  *ppSwapChain = new MTLD3D11SwapChain<false>(
+  *ppSwapChain = CreatePatchableSwapChain<false>(
       pFactory, pDevice, layer_factory.ptr(), hWnd, pDesc, pFullscreenDesc
   );
   return S_OK;
