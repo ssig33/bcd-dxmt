@@ -921,8 +921,27 @@ compile_dxso(
         case DxsoUsage::Fog:
           base = "FOG";
           break;
+        // madeira-bcd: d9-sm3-vs-interface (round 630, Alan Wake A6232G): the names the pixel side reads (and stubs) for these usages
+        case DxsoUsage::BlendWeight:
+          base = "BLENDWEIGHT";
+          break;
+        case DxsoUsage::BlendIndices:
+          base = "BLENDINDICES";
+          break;
+        case DxsoUsage::Normal:
+          base = "NORMAL";
+          break;
+        case DxsoUsage::Tangent:
+          base = "TANGENT";
+          break;
+        case DxsoUsage::Binormal:
+          base = "BINORMAL";
+          break;
+        case DxsoUsage::Depth:
+          base = "DEPTH";
+          break;
         default:
-          break; // Depth / etc; TODO
+          break;
         }
         if (!base)
           continue;
