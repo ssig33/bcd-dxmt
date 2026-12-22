@@ -420,6 +420,64 @@ public:
     }
   }
 
+  /* madeira-bcd d11-query-stuck-v1 (round 624, agent D2 S11; WRC 9 JDJ8KE/WV1P7T; tools/patch-dxmt-d11-query-stuck.py): see that script.
+   * A thread's probe of the event-class query it polls: [query-stuck] after 1.5 s of S_FALSE (then every 10 s, 6 lines a process), and
+   * with DXMT_QUERY_TS_WATCHDOG=1 a TIMESTAMP or TIMESTAMP_DISJOINT query pending 2 s is answered as complete until it is issued again.
+   * The clock is read once in 65536 polls of one query; hr is changed only by the watchdog. */
+  void
+  madeiraQueryProbe(ID3D11Asynchronous *query, D3D11_QUERY type, HRESULT &hr) {
+    struct Probe {
+      const void *query;
+      uint64_t want, t0_ns, polls, next_ms;
+      bool forced;
+    };
+    static thread_local Probe probe = {};
+    static std::atomic<uint32_t> stuck_said{0}, forced_said{0};
+    static const bool watchdog = [] {
+      const char *v = std::getenv("DXMT_QUERY_TS_WATCHDOG");
+      bool on = v && v[0] == '1' && !v[1];
+      if (on)
+        WARN("[query-watchdog] madeira-bcd on: a timestamp query pending 2 s is answered as complete (DXMT_QUERY_TS_WATCHDOG)");
+      return on;
+    }();
+    if (hr == S_OK) {
+      if (probe.query == query)
+        probe.query = nullptr;
+      return;
+    }
+    if (hr != S_FALSE)
+      return;
+    const uint64_t want = static_cast<MTLD3D11EventQuery *>(query)->ShouldBeSignaledAt();
+    auto now_ns = [] {
+      return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+    };
+    if (probe.query != query || probe.want != want)
+      probe = Probe{query, want, now_ns(), 0, 1500, false};
+    if (probe.forced) {
+      hr = S_OK;
+      return;
+    }
+    if (++probe.polls % 65536)
+      return;
+    const uint64_t ms = (now_ns() - probe.t0_ns) / 1000000;
+    if (ms >= probe.next_ms) {
+      probe.next_ms = ms + 10000;
+      if (stuck_said.fetch_add(1, std::memory_order_relaxed) < 6)
+        WARN("[query-stuck] madeira-bcd query=", query, " type=", (unsigned)type, " polls=", probe.polls, " for ", ms,
+             " ms | want=", want, " signaled=", cmd_queue.SignaledEventSeqId(), " cur_event=", cmd_queue.GetCurrentEventSeqId(),
+             " cur_seq=", cmd_queue.CurrentSeqId(), " coherent=", cmd_queue.CoherentSeqId(),
+             " | dirty=", (int)ctx_state.has_dirty_op_since_last_event, " promote=", (int)promote_flush);
+    }
+    if (watchdog && (type == D3D11_QUERY_TIMESTAMP || type == D3D11_QUERY_TIMESTAMP_DISJOINT) && ms >= 2000) {
+      probe.forced = true;
+      hr = S_OK;
+      if (forced_said.fetch_add(1, std::memory_order_relaxed) < 6)
+        WARN("[query-watchdog] madeira-bcd query=", query, " type=", (unsigned)type, " pending ", ms, " ms (want=", want,
+             " signaled=", cmd_queue.SignaledEventSeqId(), ") is answered as complete; its data is DXMT's own (0, 1 GHz)");
+    }
+  }
+
   HRESULT
   STDMETHODCALLTYPE
   GetData(ID3D11Asynchronous *pAsync, void *pData, UINT DataSize, UINT GetDataFlags) override {
@@ -455,6 +513,9 @@ public:
     default:
       break;
     }
+    /* madeira-bcd d11-query-stuck-v1: the probe of an event-class query (madeiraQueryProbe above) */
+    if (desc.Query == D3D11_QUERY_EVENT || desc.Query == D3D11_QUERY_TIMESTAMP || desc.Query == D3D11_QUERY_TIMESTAMP_DISJOINT)
+      madeiraQueryProbe(pAsync, desc.Query, hr);
     switch (desc.Query) {
     case D3D11_QUERY_EVENT: {
       if (pData)

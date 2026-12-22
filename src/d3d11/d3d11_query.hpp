@@ -124,6 +124,9 @@ constexpr size_t kEventStallThreshold = 64;
 struct MTLD3D11EventQuery : public ID3D11Query {
   virtual void Issue(uint64_t current_seq_id) = 0;
   virtual EventState CheckEventState(uint64_t coherent_seq_id) = 0;
+  /* madeira-bcd d11-query-stuck-v1 (round 624; tools/patch-dxmt-d11-query-stuck.py): the event id the query waits for, for
+   * [query-stuck]. Reads only. */
+  virtual uint64_t ShouldBeSignaledAt() const { return 0; }
 };
 
 template <typename DataType>
@@ -157,6 +160,8 @@ public:
     }
     return EventState::Stall;
   };
+
+  uint64_t ShouldBeSignaledAt() const override { return should_be_signaled_at; }   /* madeira-bcd d11-query-stuck-v1 */
 
 private:
   QueryState state = QueryState::Undefined;
