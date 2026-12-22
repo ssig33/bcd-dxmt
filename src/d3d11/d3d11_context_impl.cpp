@@ -1543,7 +1543,7 @@ public:
     });
   }
 
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
 
   /* madeira-bcd: short constant buffers -- [idx-align] census: 16-bit index
    * buffer offsets that are not a multiple of 4 (log only). */
@@ -1597,7 +1597,7 @@ public:
     auto IndexBufferOffset =
         state_.InputAssembler.IndexBufferOffset +
         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
     madeira_idx_align_census(IndexType, IndexBufferOffset);
     uint64_t RealignOffset = madeira_idx_realign_reserve(IndexType, IndexBufferOffset, IndexCount);
     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation,
@@ -1616,7 +1616,7 @@ public:
       cmd.index_type = IndexType;
       cmd.index_buffer = index_buffer;
       cmd.index_buffer_offset = IndexBufferOffset + index_sub_offset;
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
       if (RealignOffset) {
         WMT::Buffer b = index_buffer;
         uint64_t o = IndexBufferOffset + index_sub_offset;
@@ -1701,7 +1701,7 @@ public:
     auto IndexBufferOffset =
         state_.InputAssembler.IndexBufferOffset +
         StartIndexLocation * (state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2);
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
     madeira_idx_align_census(IndexType, IndexBufferOffset);
     uint64_t RealignOffset = madeira_idx_realign_reserve(IndexType, IndexBufferOffset, IndexCountPerInstance);
     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
@@ -1721,7 +1721,7 @@ public:
       cmd.index_type = IndexType;
       cmd.index_buffer = index_buffer;
       cmd.index_buffer_offset = IndexBufferOffset + index_sub_offset;
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
       if (RealignOffset) {
         WMT::Buffer b = index_buffer;
         uint64_t o = IndexBufferOffset + index_sub_offset;
@@ -3355,7 +3355,7 @@ public:
     if (reflection->NumConstantBuffers && dirty_cbuffer) {
       auto ConstantBufferCount = reflection->NumConstantBuffers;
       auto offset = PreAllocateArgumentBuffer(ConstantBufferCount << 3, 32);
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
       /* madeira-bcd: short constant buffers -- a bound buffer shorter than the
        * shader's dcl_constantbuffer gets a zero-padded copy in the argument
        * buffer (see tools/patch-dxmt-cb-short.py). */
@@ -3797,7 +3797,7 @@ public:
     for (unsigned slot = StartSlot; slot < StartSlot + NumBuffers; slot++) {
       auto pVertexBuffer = ppVertexBuffers[slot - StartSlot];
       if (pVertexBuffer) {
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
         /* madeira-bcd: byte-aligned vertex fetch -- census of bindings the GPU
          * cannot fetch 32-bit elements from at their natural alignment. */
         {

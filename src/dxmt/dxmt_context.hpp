@@ -3,7 +3,7 @@
 #include <cstring>   /* ml1251: std::memset in encodeBlitCommand */
 #include "Metal.hpp"
 #include "dxmt_buffer.hpp"
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
 #include <cstring>
 #endif
 #include "dxmt_command.hpp"
@@ -178,7 +178,7 @@ struct RenderEncoderData : EncoderData {
   WMT::Buffer allocated_argbuf;
   uint64_t allocated_argbuf_offset;
   void *allocated_argbuf_mapping;
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
   uint64_t allocated_argbuf_gpu_address; /* madeira-bcd: short constant buffers */
 #endif
   uint8_t dsv_planar_flags;
@@ -195,7 +195,7 @@ struct ComputeEncoderData : EncoderData {
   WMT::Buffer allocated_argbuf;
   uint64_t allocated_argbuf_offset;
   void *allocated_argbuf_mapping;
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
   uint64_t allocated_argbuf_gpu_address;
 #endif
 };
@@ -480,7 +480,7 @@ public:
     ibuf_ = std::move(buffer);
   }
 
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
   /* madeira-bcd: realigned 16-bit indices -- copy [off, off+bytes) of the bound
    * index buffer to the argument buffer at pad_off and point buf/off there.
    * false (buf/off untouched) when the CPU copy is not the GPU's. */
@@ -529,7 +529,7 @@ public:
   template <PipelineStage stage, PipelineKind kind>
   void encodeConstantBuffers(
       const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT *constant_buffers,
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
       uint64_t argument_buffer_offset, const uint32_t *short_cb = nullptr
   ); /* madeira-bcd: short constant buffers -- short_cb[2*slot] = argbuf offset + 1, [2*slot+1] = bytes */
 #else
@@ -812,7 +812,7 @@ public:
     );
   }
 
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
   template <bool ComputeCommandEncoder = false>
   uint64_t
   getArgumentBufferGpuAddress(size_t offset) {

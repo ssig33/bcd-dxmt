@@ -9,7 +9,7 @@
 #include "config/config.hpp"   /* ml1222: d3d11.keepShaderIR */
 #include "sha1/sha1_util.hpp"
 #include "../d3d10/d3d10_shader.hpp"
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
 #include <cstring>
 
 /* madeira-bcd: short constant buffers -- read dcl_constantbuffer cbN[size]
@@ -127,7 +127,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     Sha1Digest sha1_;
     MTL_SHADER_REFLECTION reflection_;
     MTL_SM50_SHADER_ARGUMENT *arguments_info_buffer;
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
     uint16_t cb_vec4_[14] = {}; /* madeira-bcd: short constant buffers */
 #endif
     std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
@@ -203,7 +203,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     virtual MTL_SM50_SHADER_ARGUMENT *constant_buffers_info() {
       return arguments_info_buffer;
     };
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
     virtual const uint16_t *cb_declared_vec4() { return cb_vec4_; }
     void set_cb_declared(const void *code, uint32_t len) { madeira_parse_cb_sizes(code, len, cb_vec4_); }
 #endif
@@ -360,7 +360,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     }
     auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection,
                                                      pBytecode, BytecodeLength, keep_shader_ir_);
-#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+#if 1  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it; d3d11-src.dll: every architecture (tools/patch-d3d11-src-all-arch.py) */
     shader->set_cb_declared(pBytecode, BytecodeLength);
 #endif
     {
