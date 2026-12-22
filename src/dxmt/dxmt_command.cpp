@@ -4,6 +4,9 @@
 #include "dxmt_format.hpp"
 
 #include "dxmt_command.h"
+/* madeira-bcd: [dxmt-shaders] the same library compiled from the pin (tools/patch-d3d11-src-metallib.py) */
+#include "dxmt_command_fresh.h"
+#include "util_env.hpp"
 
 #include <cfloat>
 #define CREATE_PIPELINE(name)                                                                                          \
@@ -14,7 +17,21 @@ namespace dxmt {
 
 InternalCommandLibrary::InternalCommandLibrary(WMT::Device device) {
   WMT::Reference<WMT::Error> error;
-  library_ = device.newLibrary(dxmt_command, dxmt_command_len, error);
+  /* madeira-bcd: [dxmt-shaders] env MADEIRA_DXMT_FRESH=1 (the fresh 64-bit DXMT set, WineProcessBridge.m): DXMT's internal shaders as
+   * compiled from this DLL's own sources (dxmt_command_fresh: the GS/TS marshal fix d811847f among them) instead of the library
+   * taken out of upstream's committed d3d11.dll (dxmt_command). Unset: the embedded upstream library, as before. */
+  static const bool madeira_fresh = env::getEnvVar("MADEIRA_DXMT_FRESH") == "1";
+  static bool madeira_said = false;
+  if (!madeira_said) {
+    madeira_said = true;
+    WARN("[dxmt-shaders] madeira-bcd: DXMT's internal shaders: ", madeira_fresh
+             ? "compiled from this DLL's sources (MADEIRA_DXMT_FRESH=1), " : "upstream's committed library, ",
+         madeira_fresh ? dxmt_command_fresh_len : dxmt_command_len, " bytes");
+  }
+  if (madeira_fresh)
+    library_ = device.newLibrary(dxmt_command_fresh, dxmt_command_fresh_len, error);
+  else
+    library_ = device.newLibrary(dxmt_command, dxmt_command_len, error);
 
   if (error) {
     ERR("Failed to create internal command library: ", error.description().getUTF8String());
