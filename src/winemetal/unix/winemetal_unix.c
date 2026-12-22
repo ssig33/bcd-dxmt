@@ -6111,6 +6111,31 @@ static void madeira_pfx_after_commit(id<MTLCommandBuffer> cb) {
             atomic_load_explicit(&g_pfx_dropped, memory_order_relaxed));
 }
 
+/* madeira-bcd: lsfg pacing (tools/patch-winemetal-lsfg-pacing.py). While Lossless Scaling frame generation adds frames, each of
+ * them comes through the present call below, so the frame-rate limit counts every frame shown: the app says how many are shown per
+ * game frame, and the limit used is the game's limit times that number. 1 (the default): nothing changes. */
+static _Atomic int g_lsfg_shown = 1;
+void madeira_lsfg_set_shown(int frames_per_game_frame) {
+  int n = frames_per_game_frame < 1 ? 1 : frames_per_game_frame > 4 ? 4 : frames_per_game_frame;
+  if (atomic_exchange_explicit(&g_lsfg_shown, n, memory_order_relaxed) != n)
+    dprintf(STDERR_FILENO, "[lsfg] madeira-bcd pacing: %d frame(s) shown per game frame; the frame-rate limit %s\n", n,
+            n > 1 ? "counts every one of them" : "is the game's own again");
+}
+/* lsfgp-pure-begin: plain C (tests/host/check-lsfg.py compiles it on the host) */
+/* The present call's mode for the game's mode (1 = 60, 3 = 30, 4 = 40, 0 = the screen's top rate, 2 = no limit) while `shown`
+ * frames are shown per game frame: the limit times `shown` as a mode of its own (60 = 1), or the screen's top rate when the product
+ * reaches it or is none of the limits the call has. panel_hz: the screen's top rate, 0 when not known. */
+static int madeira_lsfg_present_mode(int mode, int shown, int panel_hz) {
+  int limit, total;
+  if (shown <= 1) return mode;
+  limit = mode == 1 ? 60 : mode == 3 ? 30 : mode == 4 ? 40 : 0;
+  if (!limit) return mode;
+  total = limit * shown;
+  if (panel_hz > 0 && total >= panel_hz) return 0;
+  return total == 60 ? 1 : 0;
+}
+/* lsfgp-pure-end */
+
 static NTSTATUS
 _MTLCommandBuffer_presentDrawable(void *obj) {
   struct unixcall_generic_obj_obj_noret *params = obj;
@@ -6126,7 +6151,8 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
     return STATUS_SUCCESS;
   }
   madeira_app_wait_active("present");   /* madeira-bcd: pause while inactive */
-  int mode = g_madeira_vsync_mode;
+  int mode = madeira_lsfg_present_mode(g_madeira_vsync_mode, atomic_load_explicit(&g_lsfg_shown, memory_order_relaxed),
+                                       g_madeira_panel_hz);   /* madeira-bcd: lsfg pacing: the game's own mode unless frames are being added */
   {   /* madeira-bcd fps-gov (tools/patch-winemetal-fps-cap.py): the governor's frame cap, opt-in */
     extern unsigned long long ios_fps_cap_dxmt_pace(void);
     unsigned long long fps_cap_ns = ios_fps_cap_dxmt_pace();
