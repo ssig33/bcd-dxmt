@@ -59,6 +59,25 @@ bool setWindowMode(HMONITOR hMonitor, HWND hWindow, const WsiMode &mode) {
 bool enterFullscreenMode(HMONITOR hMonitor, HWND hWindow,
                          DXMTWindowState *pState,
                          [[maybe_unused]] bool modeSwitch) {
+  /* madeira-bcd: [wsi-fullscreen] Windows' DXGI covers the output with the window of a swapchain
+   * that goes fullscreen; this layer only said yes, so a program that makes a tiny window and
+   * leaves the sizing to DXGI (American Truck Simulator: 132x38 around a 1024x768 picture) kept
+   * it. A window whose client area is under 160x120 gets the monitor's rectangle; any other
+   * window is left as it is. */
+  RECT client = {}, mon = {};
+  if (hWindow && ::GetClientRect(hWindow, &client) &&
+      client.right - client.left < 160 && client.bottom - client.top < 120 &&
+      (getDesktopCoordinates(hMonitor, &mon) || getDesktopCoordinates(getDefaultMonitor(), &mon)) &&
+      mon.right - mon.left >= 320 && mon.bottom - mon.top >= 200) {
+    BOOL ok = ::SetWindowPos(hWindow, nullptr, mon.left, mon.top, mon.right - mon.left,
+                             mon.bottom - mon.top,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    static int said = 0;
+    if (said++ < 4)
+      WARN("[wsi-fullscreen] a fullscreen swapchain's window has a ", (int)(client.right - client.left),
+           "x", (int)(client.bottom - client.top), " client area; sized to the monitor ",
+           (int)(mon.right - mon.left), "x", (int)(mon.bottom - mon.top), " ok=", (int)ok);
+  }
   return true;
 }
 
