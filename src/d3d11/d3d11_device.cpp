@@ -606,7 +606,13 @@ public:
   HRESULT STDMETHODCALLTYPE
   CreateBlendState(const D3D11_BLEND_DESC *pBlendStateDesc,
                    ID3D11BlendState **ppBlendState) override {
-    ID3D11BlendState1 *pBlendState1;
+    InitReturnPtr(ppBlendState);
+    if (!pBlendStateDesc) {
+      static std::atomic_flag reported = ATOMIC_FLAG_INIT;
+      if (!reported.test_and_set(std::memory_order_relaxed))
+        ERR("[dxmt-blend-state] CreateBlendState rejected a null descriptor");
+      return E_INVALIDARG;
+    }
     D3D11_BLEND_DESC1 desc;
     desc.AlphaToCoverageEnable = pBlendStateDesc->AlphaToCoverageEnable;
     desc.IndependentBlendEnable = pBlendStateDesc->IndependentBlendEnable;
@@ -629,8 +635,13 @@ public:
       desc.RenderTarget[i].RenderTargetWriteMask =
           pBlendStateDesc->RenderTarget[i].RenderTargetWriteMask;
     }
-    auto hr = CreateBlendState1(&desc, &pBlendState1);
-    *ppBlendState = pBlendState1;
+    if (!ppBlendState)
+      return CreateBlendState1(&desc, nullptr);
+
+    ID3D11BlendState1 *blend = nullptr;
+    const auto hr = CreateBlendState1(&desc, &blend);
+    if (SUCCEEDED(hr))
+      *ppBlendState = blend;
     return hr;
   }
 
