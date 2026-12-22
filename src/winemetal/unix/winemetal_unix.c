@@ -4550,11 +4550,29 @@ static _Atomic uint64_t g_madeira_present_count = 0;
  * IndexedIndirect} cases of the render-command processor.
  * Forward-declared near top of file; definition lives here. */
 
+/* madeira-bcd frames made (tools/patch-winemetal-frames-made.py): a frame made by frame generation and shown besides the game's own
+ * goes into the app's ring of frames made (app/Madeira/BCDFrameRing.c), never into the frame ring, so the HUD writes "15+15" and the
+ * frame times and lows stay the game's. MadeiraCtl op 31 marks the calling thread's next present as one (DXMT's Lossless Scaling, the
+ * Direct3D 12 bridge); VideoToolbox's and MetalFX's pictures are counted where they are shown. */
+static __thread int t_madeira_made_next;
+static inline int madeira_made_next_take(void) {
+  int v = t_madeira_made_next;
+  t_madeira_made_next = 0;
+  return v;
+}
+static void madeira_made_note(unsigned n) {
+  extern void bcd_frame_made_push_n(uint32_t count) __attribute__((weak_import));
+  if (n && bcd_frame_made_push_n)
+    bcd_frame_made_push_n(n);
+}
+
 static inline void madeira_log_present_cadence(const char *path, double after) {
   uint64_t n = atomic_fetch_add_explicit(&g_madeira_present_count, 1, memory_order_relaxed) + 1;
   {   /* madeira-bcd frame ring (tools/patch-winemetal-frame-ring.py): when this Present happened, for the HUD and the session summary */
     extern void bcd_frame_ring_push(void) __attribute__((weak_import));
-    if (bcd_frame_ring_push)
+    if (madeira_made_next_take())   /* madeira-bcd frames made: a frame frame generation made (op 31), not the game's */
+      madeira_made_note(1);
+    else if (bcd_frame_ring_push)
       bcd_frame_ring_push();
   }
   /* iOS-Madeira quiet mode: counter always ticks (FPS overlay reads it);
@@ -5441,6 +5459,7 @@ static int madeira_fg_present_inner0(id<MTLCommandBuffer> cb, id<CAMetalDrawable
   [cb presentDrawable:drawable atTime:CACurrentMediaTime() + g_fg.dt * 0.5];
   }
   g_fg.generated++;
+  madeira_made_note(1);   /* madeira-bcd frames made: MetalFX's interpolated frame, shown */
   if (g_fg.generated == 1 || (g_fg.generated % 600) == 0)
     dprintf(STDERR_FILENO, "[framegen] %llu generated / %llu frames (no drawable %llu), game frame %.1f ms\n",
             g_fg.generated, g_fg.frames, g_fg.no_drawable, g_fg.dt * 1000.0);
@@ -6767,6 +6786,7 @@ static void madeira_vti_job(id<MTLCommandQueue> queue, MadeiraPFXDrawable *px, s
         g_vti.next_free = shown ? base + madeira_vti_offset(made + 1, made, dt) : 0.0;
         atomic_fetch_add_explicit(&g_vti.frames, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_vti.generated, (unsigned long long)shown, memory_order_relaxed);
+        madeira_made_note((unsigned)shown);   /* madeira-bcd frames made: VideoToolbox's pictures shown, for the HUD's "+N" */
         madeira_vti_report(mach_absolute_time(), shown);
       }
       dispatch_async(dispatch_get_main_queue(), ^{ [layer release]; });   /* a layer's last release belongs to the main thread */
@@ -10623,6 +10643,11 @@ static NTSTATUS _madeira_ctl(void *args) {
     a->ret = 1;
     break;
   }
+  case 31:    /* madeira-bcd frames made (tools/patch-winemetal-frames-made.py): the calling thread's next present is a frame made by frame
+               * generation, counted apart from the game's (no pointer, no length) */
+    t_madeira_made_next = 1;
+    a->ret = 1;
+    break;
   case 6:     /* ml1136: requested fence-chain mode (0 = none) */
     a->ret = (uint32_t)g_madeira_fence_req;
     break;
@@ -10756,6 +10781,7 @@ static NTSTATUS _madeira_ctl(void *args) {
 static NTSTATUS _madeira_ctl_wow64(void *args) {
   struct madeira_ctl_args *a = args;
   if (a && a->op == 7) return _madeira_ctl(args);
+  if (a && a->op == 31) return _madeira_ctl(args);   /* madeira-bcd frames made: no pointer in it */
   /* madeira-bcd ctl-gpu-time-wow64-v1 (round 624, Far Cry 2 Z7CADQ; tools/patch-winemetal-ctl-gpu-time-wow64.py): op 3 for a
    * 32-bit caller while the [frame] instrument is on (MADEIRA_FRAME_STATS), its guest pointer converted; then DXMT's [gpu-perf]
    * line appears for 32-bit games too. Without the switch: not implemented, as before. */
