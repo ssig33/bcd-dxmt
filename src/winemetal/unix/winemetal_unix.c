@@ -1423,6 +1423,12 @@ static void madeira_gs_track(id<MTLCommandBuffer> cb) {
   }];
 }
 
+/* madeira-bcd: pause while inactive (tools/patch-winemetal-pause-inactive.py).
+ * env.MADEIRA_PAUSE_IN_BACKGROUND = 1: a commit or a present waits while the app
+ * is not active, so iOS never refuses the game's GPU work from the background.
+ * Without the switch it returns at once (app/Madeira/WineProcessBridge.m). */
+extern int madeira_app_wait_active(const char *where);
+
 static NTSTATUS
 _MTLCommandBuffer_commit(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
@@ -1435,6 +1441,7 @@ _MTLCommandBuffer_commit(void *obj) {
     wmtr_call(RM_OP_COMMIT, &a, sizeof a, 0, 0, 0);
     return STATUS_SUCCESS;
   }
+  madeira_app_wait_active("commit");   /* madeira-bcd: pause while inactive */
   /* ml1140: retirement belongs to the GPU completion, not waitUntilCompleted.
    * The finish thread skips that wait for buffers already completed, so the
    * old subtraction counted them as queued forever and omitted their GPU time. */
@@ -5538,6 +5545,7 @@ _MTLCommandBuffer_presentDrawable(void *obj) {
     wmtr_call(RM_OP_PRESENT_DRAWABLE, &a, sizeof a, 0, 0, 0);
     return STATUS_SUCCESS;
   }
+  madeira_app_wait_active("present");   /* madeira-bcd: pause while inactive */
   int mode = g_madeira_vsync_mode;
   {   /* madeira-bcd fps-gov (tools/patch-winemetal-fps-cap.py): the governor's frame cap, opt-in */
     extern unsigned long long ios_fps_cap_dxmt_pace(void);
