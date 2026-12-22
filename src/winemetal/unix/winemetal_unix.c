@@ -4600,7 +4600,13 @@ static inline void madeira_log_present_cadence(const char *path, double after) {
 /* iOS-Madeira 2026-05-18: exposed for SwiftUI FPS overlay. Reads the
  * atomic counter on the calling thread (typically a 100ms Swift Timer). */
 uint64_t madeira_get_present_count(void) {
-  return atomic_load_explicit(&g_madeira_present_count, memory_order_relaxed);
+  uint64_t n = atomic_load_explicit(&g_madeira_present_count, memory_order_relaxed);
+  {   /* madeira-bcd gl present (tools/patch-winemetal-gl-present.py): the frames the winios OpenGL presenter put on screen */
+    extern uint64_t madeira_gl_present_count(void) __attribute__((weak_import));
+    if (madeira_gl_present_count)
+      n += madeira_gl_present_count();
+  }
+  return n;
 }
 
 /* NOTE (2026-07-03): a presented-handler probe lived here during the
