@@ -1,3 +1,4 @@
+#include <atomic>
 #include "d3d9_surface.hpp"
 #include "d3d9_guest_alloc.hpp"
 
@@ -695,6 +696,43 @@ MTLD3D9Surface::UnlockRect() {
   if (defer_no_dirty && !m_locked_readonly && m_locked_w > 0 && m_locked_h > 0)
     m_lazyMirrorParent->noteLevelDeferredWrite(m_lazy_subresource);
   d9LogLockPolicy(m_desc, m_locked_w, m_locked_h, m_locked_readonly, m_locked_no_dirty_update, defer_no_dirty);
+  /* madeira-bcd: d9-lock-stats (night round 2026-11-11, Requiem K21Z9Y / H3RW0Y, black UI rectangles): with DXMT_DUMP_D9_SHADER set, pixel statistics of
+   * a written A8R8G8B8 / X8R8G8B8 rect, read from the CPU mirror before the upload below (which may reclaim it). Log only. */
+  if (m_cpu_ptr != nullptr && !m_locked_readonly && m_locked_w * m_locked_h >= 1024 && m_locked_w <= m_desc.Width &&
+      m_locked_h <= m_desc.Height && (m_desc.Format == D3DFMT_A8R8G8B8 || m_desc.Format == D3DFMT_X8R8G8B8)) {
+    static const bool stats_on = [] {
+      const std::string env_v = env::getEnvVar("DXMT_DUMP_D9_SHADER");
+      return !env_v.empty() && env_v != "0";
+    }();
+    static std::atomic<unsigned> stats_n{0};
+    if (stats_on && stats_n.load(std::memory_order_relaxed) < 400) {
+      unsigned n = ++stats_n;
+      if (n <= 400) {
+        const uint8_t *base = static_cast<const uint8_t *>(m_cpu_ptr) + (size_t)m_locked_y * m_pitch + (size_t)m_locked_x * 4u;
+        uint64_t nz = 0, rgb0 = 0, a0 = 0, a255 = 0, hash = 0xcbf29ce484222325ull;
+        size_t hashed = 0;
+        for (uint32_t y = 0; y < m_locked_h; ++y) {
+          const uint8_t *row = base + (size_t)y * m_pitch;
+          for (uint32_t x = 0; x < m_locked_w; ++x) {
+            uint32_t px;
+            std::memcpy(&px, row + (size_t)x * 4u, sizeof(px));
+            const uint32_t a = px >> 24;
+            nz += px != 0;
+            rgb0 += a != 0 && (px & 0x00ffffffu) == 0;
+            a0 += a == 0;
+            a255 += a == 255;
+          }
+          for (uint32_t i = 0; i < m_locked_w * 4u && hashed < 4096; ++i, ++hashed)
+            hash = (hash ^ row[i]) * 0x100000001b3ull;
+        }
+        Logger::info(str::format(
+            "[d9-stat] madeira-bcd #", n, " pool=", static_cast<uint32_t>(m_desc.Pool), " usage=", m_desc.Usage, " ", m_desc.Width, "x",
+            m_desc.Height, " rect=", m_locked_x, ",", m_locked_y, " ", m_locked_w, "x", m_locked_h, " nz=", nz, " rgb0=", rgb0, " a0=", a0,
+            " a255=", a255, " fnv=", std::hex, hash
+        ));
+      }
+    }
+  }
   if (m_buffer == nullptr && m_cpu_ptr != nullptr && m_texture != nullptr &&
       (m_desc.Pool == D3DPOOL_MANAGED || m_desc.Pool == D3DPOOL_DEFAULT) && !m_locked_readonly && !defer_no_dirty &&
       !IsNullFormat(m_desc.Format) && m_locked_w > 0 && m_locked_h > 0) {
