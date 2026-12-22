@@ -163,9 +163,27 @@ isPresentableFullscreenExtent(UINT adapter, UINT width, UINT height, UINT refres
       continue;
     return true;
   }
-  return std::any_of(std::begin(kPresentableExtents), std::end(kPresentableExtents), [&](const auto &e) {
-    return e.width == width && e.height == height;
-  });
+  if (std::any_of(std::begin(kPresentableExtents), std::end(kPresentableExtents), [&](const auto &e) {
+        return e.width == width && e.height == height;
+      }))
+    return true;
+  /* madeira-bcd: [d3d9-modes] non-enumerated fullscreen: a fullscreen present here composites
+   * its backbuffer into a CAMetalLayer and scales it to the drawable without switching display
+   * modes. Blur (8XZKXY, S465J5) leaves FullScreen_RefreshRateInHz uninitialized on the stack
+   * (1160x800@4199012 / 1174409890), and The Secret of Monkey Island: SE (0QM8ZF, FTZTQ1)
+   * reads a 3456x2234 Retina resolution from its saved Settings.ini; rejecting either fails
+   * CreateDevice with D3DERR_INVALIDCALL (0x8876086c). Accept any plausible fullscreen extent
+   * in [320x200, 7680x4320] unless env.MADEIRA_D3D9_STRICT_MODES=1. */
+  if (width >= 320 && height >= 200 && width <= 7680 && height <= 4320 &&
+      env::getEnvVar("MADEIRA_D3D9_STRICT_MODES") != "1") {
+    static int said = 0;
+    if (said++ < 4)
+      Logger::warn(str::format(
+          "[d3d9-modes] accepting non-enumerated fullscreen ", width, "x", height, "@", refreshRate,
+          " (scaled by the layer; env.MADEIRA_D3D9_STRICT_MODES=1 rejects it)"));
+    return true;
+  }
+  return false;
 }
 
 // MADEIRA: the [d3d9-modes] trace (declared in d3d9_interface.hpp).
