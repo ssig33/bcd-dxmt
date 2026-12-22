@@ -69,6 +69,17 @@ static inline bool dxmt_no_mesh_draws() {
   return true;
 }
 
+/* madeira-bcd tess-pso-failed-v1 (round 626, Batman: Arkham City 9AGR39/AE9TXK; tools/patch-dxmt-tess-pso-failed.py): a tessellation
+ * or geometry mesh pipeline that did not compile (Metal: "Total mesh size (33792) exceeds the maximum mesh size allowed (32768)")
+ * left no pipeline bound, and the mesh draws that followed made the driver fault in drawMeshThreadgroups. Those draws are dropped
+ * until a pipeline of that kind compiles again; said once, then every 1024th time. */
+static inline void madeira_mesh_pso_missing(const char *kind) {
+  static std::atomic<uint32_t> missing{0};
+  uint32_t n = missing.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n == 1 || (n & 0x3FF) == 0)
+    ERR("[mesh-skip] ml870 ", kind, " mesh pipeline missing (#", n, "): its draws are dropped until one compiles");
+}
+
 
 template<typename Object> Rc<Object> forward_rc(Rc<Object>& obj);
 
@@ -1705,6 +1716,7 @@ public:
     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
     auto max_object_threadgroups = max_object_threadgroups_;
     EmitOP([=](ArgumentEncodingContext &enc) {
+      if (enc.tess_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
       DXMT_DRAW_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
       draw_arugment->StartVertex = StartVertexLocation;
       draw_arugment->VertexCount = VertexCountPerInstance;
@@ -1744,6 +1756,7 @@ public:
     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
     auto max_object_threadgroups = max_object_threadgroups_;
     EmitOP([=](ArgumentEncodingContext &enc) {
+      if (enc.tess_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
       DXMT_DRAW_INDEXED_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
       draw_arugment->BaseVertex = BaseVertexLocation;
       draw_arugment->IndexCount = IndexCountPerInstance;
@@ -1786,6 +1799,7 @@ public:
     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
     auto max_object_threadgroups = max_object_threadgroups_;
     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
+      if (enc.gs_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
       DXMT_DRAW_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
       draw_arugment->StartVertex = StartVertexLocation;
       draw_arugment->VertexCount = VertexCountPerInstance;
@@ -1819,6 +1833,7 @@ public:
     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
     auto max_object_threadgroups = max_object_threadgroups_;
     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
+      if (enc.gs_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
       DXMT_DRAW_INDEXED_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
       draw_arugment->BaseVertex = BaseVertexLocation;
       draw_arugment->IndexCount = IndexCountPerInstance;
@@ -1924,6 +1939,7 @@ public:
     auto max_object_threadgroups = max_object_threadgroups_;
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+        if (enc.gs_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
   
@@ -1955,6 +1971,7 @@ public:
 
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+        if (enc.gs_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
   
@@ -1987,6 +2004,7 @@ public:
     auto max_object_threadgroups = max_object_threadgroups_;
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+        if (enc.tess_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
   
@@ -2021,6 +2039,7 @@ public:
 
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+        if (enc.tess_pso_failed) return;   /* madeira-bcd tess-pso-failed-v1: no mesh pipeline for this draw */
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
   
@@ -5147,8 +5166,11 @@ public:
       pso->GetPipeline(&GraphicsPipeline); // may block
       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
-      if (!GraphicsPipeline.PipelineState)
+      enc.tess_pso_failed = !GraphicsPipeline.PipelineState;   /* madeira-bcd tess-pso-failed-v1 */
+      if (!GraphicsPipeline.PipelineState) {
+        madeira_mesh_pso_missing("tessellation");
         return;
+      }
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
       cmd.type = WMTRenderCommandSetPSO;
       cmd.pso = GraphicsPipeline.PipelineState;
@@ -5193,8 +5215,11 @@ public:
       render_encoder->use_geometry = 1;
       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
       pso->GetPipeline(&GraphicsPipeline); // may block
-      if (!GraphicsPipeline.PipelineState)
+      enc.gs_pso_failed = !GraphicsPipeline.PipelineState;   /* madeira-bcd tess-pso-failed-v1 */
+      if (!GraphicsPipeline.PipelineState) {
+        madeira_mesh_pso_missing("geometry");
         return;
+      }
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
       cmd.type = WMTRenderCommandSetPSO;
       cmd.pso = GraphicsPipeline.PipelineState;
