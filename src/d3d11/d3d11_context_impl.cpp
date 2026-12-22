@@ -1509,6 +1509,8 @@ public:
       return TessellationDraw(ControlPointCount, VertexCount, 1, StartVertexLocation, 0);
     }
     EmitOP([Primitive, StartVertexLocation, VertexCount](ArgumentEncodingContext& enc) {
+      if (enc.ordinary_pso_failed)
+        return;
       enc.bumpVisibilityResultOffset();
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
       cmd.type = WMTRenderCommandDraw;
@@ -1582,6 +1584,8 @@ public:
 #else
     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation](ArgumentEncodingContext &enc) {
 #endif
+      if (enc.ordinary_pso_failed)
+        return;
       enc.bumpVisibilityResultOffset();
       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indexed>();
@@ -1630,6 +1634,8 @@ public:
     }
     EmitOP([Primitive, StartVertexLocation, VertexCountPerInstance, InstanceCount,
           StartInstanceLocation](ArgumentEncodingContext &enc) {
+      if (enc.ordinary_pso_failed)
+        return;
       enc.bumpVisibilityResultOffset();
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
       cmd.type = WMTRenderCommandDraw;
@@ -1683,6 +1689,8 @@ public:
     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
           IndexCountPerInstance](ArgumentEncodingContext &enc) {
 #endif
+      if (enc.ordinary_pso_failed)
+        return;
       enc.bumpVisibilityResultOffset();
       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indexed>();
@@ -1886,6 +1894,8 @@ public:
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([IndexType, IndexBufferOffset, Primitive, ArgBuffer = bindable->buffer(),
             AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
+        if (enc.ordinary_pso_failed)
+          return;
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         enc.bumpVisibilityResultOffset();
         auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
@@ -1921,6 +1931,8 @@ public:
     }
     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
       EmitOP([Primitive, ArgBuffer = bindable->buffer(), AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
+        if (enc.ordinary_pso_failed)
+          return;
         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
         enc.bumpVisibilityResultOffset();
         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indirect>();
@@ -5273,8 +5285,15 @@ public:
     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
       pso->GetPipeline(&GraphicsPipeline); // may block
-      if (!GraphicsPipeline.PipelineState)
+      // This runs in encoding order, including on deferred command lists.
+      enc.ordinary_pso_failed = !GraphicsPipeline.PipelineState;
+      if (enc.ordinary_pso_failed) {
+        static std::atomic<uint32_t> failed_pipelines{0};
+        uint32_t count = failed_pipelines.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count == 1 || (count & 0x3ff) == 0)
+          ERR("[graphics-pso-skip] ordinary draws skipped: pipeline creation failed (#", count, ")");
         return;
+      }
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
       cmd.type = WMTRenderCommandSetPSO;
       cmd.pso = GraphicsPipeline.PipelineState;
