@@ -1191,6 +1191,25 @@ _MTLDevice_newTexture(void *obj) {
   MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
   fill_texture_descriptor(desc, info);
 
+  /* madeira-bcd: mtl-tex-fail (night round 2026-11-11, G10 S9: The Witness, Tomb Raider, Transformers, Danganronpa): Metal's descriptor validation
+   * aborts the process (SIGABRT, not an exception) on a size beyond the device's limit; refuse the sizes no Apple GPU accepts. */
+  if (desc.textureType != MTLTextureTypeTextureBuffer &&
+      (desc.width > 32768 || desc.height > 32768 || desc.depth > 2048 || desc.arrayLength > 2048)) {
+    static unsigned madeira_tex_refused;
+    unsigned n = __atomic_add_fetch(&madeira_tex_refused, 1, __ATOMIC_RELAXED);
+    if (n <= 8 || (n & (n - 1)) == 0)
+      fprintf(stderr, "[mtl-tex-fail] madeira-bcd #%u: refused %lux%lux%lu (array %lu, mips %lu, format %lu, type %lu, usage 0x%lx): "
+              "Metal aborts on a size above every Apple GPU's limit (32768; 3D depth and array length 2048)\n",
+              n, (unsigned long)desc.width, (unsigned long)desc.height, (unsigned long)desc.depth, (unsigned long)desc.arrayLength,
+              (unsigned long)desc.mipmapLevelCount, (unsigned long)desc.pixelFormat, (unsigned long)desc.textureType,
+              (unsigned long)desc.usage);
+    params->ret = 0;
+    info->gpu_resource_id = 0;
+    info->mach_port = 0;
+    [desc release];
+    return STATUS_SUCCESS;
+  }
+
   id<MTLTexture> ret = [device newTextureWithDescriptor:desc];
   params->ret = (obj_handle_t)ret;
   info->gpu_resource_id = [ret gpuResourceID]._impl;
