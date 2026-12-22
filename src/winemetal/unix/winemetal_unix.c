@@ -1195,6 +1195,27 @@ _MTLDevice_newTexture(void *obj) {
   params->ret = (obj_handle_t)ret;
   info->gpu_resource_id = [ret gpuResourceID]._impl;
   info->mach_port = 0;
+  { /* madeira-bcd: float experiments -- 32-bit float textures a shader may sample */
+    static int caps_logged;
+    static unsigned f32_count;
+    MTLPixelFormat pf = desc.pixelFormat;
+    if (!caps_logged) {
+      caps_logged = 1;
+      BOOL filt = [device respondsToSelector:@selector(supports32BitFloatFiltering)]
+                      ? [device supports32BitFloatFiltering] : NO;
+      fprintf(stderr, "[f32-tex] madeira-bcd device %s: supports32BitFloatFiltering=%d apple7=%d apple8=%d apple9=%d\n",
+              [[device name] UTF8String], (int)filt, (int)[device supportsFamily:MTLGPUFamilyApple7],
+              (int)[device supportsFamily:MTLGPUFamilyApple8], (int)[device supportsFamily:MTLGPUFamilyApple9]);
+    }
+    if ((pf == MTLPixelFormatR32Float || pf == MTLPixelFormatRG32Float || pf == MTLPixelFormatRGBA32Float) &&
+        (desc.usage & MTLTextureUsageShaderRead)) {
+      f32_count++;
+      if (f32_count <= 12 || (f32_count & 255) == 0)
+        fprintf(stderr, "[f32-tex] madeira-bcd sampled 32-bit float texture #%u: format %lu %lux%lu mips %lu usage 0x%lx\n",
+                f32_count, (unsigned long)pf, (unsigned long)desc.width, (unsigned long)desc.height,
+                (unsigned long)desc.mipmapLevelCount, (unsigned long)desc.usage);
+    }
+  }
 
   [desc release];
   return STATUS_SUCCESS;

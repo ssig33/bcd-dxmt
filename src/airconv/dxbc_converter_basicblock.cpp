@@ -343,6 +343,20 @@ pop_output_reg(uint32_t from_reg, uint32_t mask, uint32_t to_element) {
  * against exports (0,0,0,1) for unexported channels, which is what makes the
  * game's own idiom (blend with the source alpha the shader never wrote) do
  * what its authors saw. Same convention here. */
+/* madeira-bcd: float experiments (tools/patch-airconv-float-experiments.py) --
+ * MADEIRA_PS_CLAMP: 0 off, 1 finite overflow -> +-65504, 2 also Inf -> +-65504
+ * and NaN -> 0, on float render-target outputs. */
+static int madeira_ps_clamp_mode() {
+  static int mode = -1;
+  if (mode < 0) {
+    const char *e = getenv("MADEIRA_PS_CLAMP");
+    mode = e ? atoi(e) : 0;
+    if (mode < 0 || mode > 2) mode = 0;
+    fprintf(stderr, "[ps-clamp] madeira-bcd pixel output clamp mode %d (MADEIRA_PS_CLAMP; 0 off, 1 finite, 2 +Inf/NaN)\n", mode);
+  }
+  return mode;
+}
+
 std::function<IRValue(pvalue)> pop_output_reg_fill(uint32_t from_reg, uint32_t mask, uint32_t to_element) {
   return [=](pvalue ret) {
     return make_irvalue_bind([=](context ctx) -> IRValue {
@@ -361,6 +375,20 @@ std::function<IRValue(pvalue)> pop_output_reg_fill(uint32_t from_reg, uint32_t m
         llvm::Constant *c = elem->isFloatingPointTy() ? llvm::ConstantFP::get(elem, i == 3 ? 1.0 : 0.0)
                                                       : llvm::ConstantInt::get(elem, i == 3 ? 1 : 0);
         value = ctx.builder.CreateInsertElement(value, c, (uint64_t)i);
+      }
+      if (elem->isFloatTy() && madeira_ps_clamp_mode()) { /* madeira-bcd: float experiments */
+        auto &b = ctx.builder;
+        auto vty = value->getType();
+        auto hi = llvm::ConstantFP::get(vty, 65504.0), lo = llvm::ConstantFP::get(vty, -65504.0);
+        llvm::Value *over = b.CreateFCmpOGT(value, hi), *under = b.CreateFCmpOLT(value, lo);
+        if (madeira_ps_clamp_mode() == 1) {
+          over = b.CreateAnd(over, b.CreateFCmpONE(value, llvm::ConstantFP::getInfinity(vty, false)));
+          under = b.CreateAnd(under, b.CreateFCmpONE(value, llvm::ConstantFP::getInfinity(vty, true)));
+        }
+        value = b.CreateSelect(over, hi, value);
+        value = b.CreateSelect(under, lo, value);
+        if (madeira_ps_clamp_mode() == 2)
+          value = b.CreateSelect(b.CreateFCmpUNO(value, value), llvm::ConstantFP::get(vty, 0.0), value);
       }
       co_return ctx.builder.CreateInsertValue(ret, value, {to_element});
     });

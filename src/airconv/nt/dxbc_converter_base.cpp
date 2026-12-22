@@ -1,4 +1,6 @@
 #include "dxbc_converter_base.hpp"
+#include <cstdio>
+#include <cstdlib>
 #include "../dxbc_converter.hpp"
 #include "air_builder.hpp"
 #include "llvm/IR/Constants.h"
@@ -989,6 +991,19 @@ Converter::operator()(const InstFloatUnaryOp &unary) {
   StoreOperand(unary.dst, Value, unary._.saturate);
 }
 
+/* madeira-bcd: float experiments -- MADEIRA_PRECISE_MINMAX=1 emits air.fmin/fmax
+ * (NaN-ignoring, as D3D's min/max) instead of air.fast_fmin/fast_fmax. */
+static bool madeira_precise_minmax() {
+  static int mode = -1;
+  if (mode < 0) {
+    const char *e = getenv("MADEIRA_PRECISE_MINMAX");
+    mode = e && e[0] == '1';
+    fprintf(stderr, "[precise-minmax] madeira-bcd float min/max %s (MADEIRA_PRECISE_MINMAX)\n",
+            mode ? "precise (air.fmin/fmax)" : "fast (default)");
+  }
+  return mode;
+}
+
 void
 Converter::operator()(const InstFloatBinaryOp &bin) {
   using namespace llvm::air;
@@ -1012,11 +1027,11 @@ Converter::operator()(const InstFloatBinaryOp &bin) {
     Result = ir.CreateFDiv(LHS, RHS);
     break;
   case FloatBinaryOp::Min: {
-    Result = air.CreateFPBinOp(AIRBuilder::fmin, LHS, RHS);
+    Result = air.CreateFPBinOp(AIRBuilder::fmin, LHS, RHS, !madeira_precise_minmax()); /* madeira-bcd: float experiments */
     break;
   }
   case FloatBinaryOp::Max: {
-    Result = air.CreateFPBinOp(AIRBuilder::fmax, LHS, RHS);
+    Result = air.CreateFPBinOp(AIRBuilder::fmax, LHS, RHS, !madeira_precise_minmax());
     break;
   }
   }
