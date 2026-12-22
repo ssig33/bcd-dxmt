@@ -8630,6 +8630,16 @@ static NTSTATUS _madeira_ctl(void *args) {
 static NTSTATUS _madeira_ctl_wow64(void *args) {
   struct madeira_ctl_args *a = args;
   if (a && a->op == 7) return _madeira_ctl(args);
+  /* madeira-bcd ctl-gpu-time-wow64-v1 (round 624, Far Cry 2 Z7CADQ; tools/patch-winemetal-ctl-gpu-time-wow64.py): op 3 for a
+   * 32-bit caller while the [frame] instrument is on (MADEIRA_FRAME_STATS), its guest pointer converted; then DXMT's [gpu-perf]
+   * line appears for 32-bit games too. Without the switch: not implemented, as before. */
+  if (a && a->op == 3 && madeira_frame_hooks_on()) {
+    struct madeira_ctl_args host = *a;
+    host.ptr = (uint64_t)(uintptr_t)UInt32ToPtr((uint32_t)a->ptr);
+    NTSTATUS status = _madeira_ctl(&host);
+    a->ret = host.ret;
+    return status;
+  }
   return STATUS_NOT_IMPLEMENTED;
 }
 
