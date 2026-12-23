@@ -303,6 +303,15 @@ Two more of upstream DXMT's lines are in `src/dxmt/dxmt_command.metal` through m
 after v0.80 and so LGPL-2.1-or-later at their commits: the increment of the GS/TS draw-argument marshal loops (`aadf0fbb`,
 2026-04-27) and the zero-size guard in the same two functions (from `46911d73`, 2026-04-27, 3Shain/dxmt issue #200).
 
+### Fixes taken from upstream DXMT on 2026-12-23
+
+Four fixes of upstream DXMT (`3Shain/dxmt`, Copyright Feifan He for CodeWeavers), with the author kept; the hash is upstream's. All
+are from after v0.80 and so LGPL-2.1-or-later at their commits: `f9beaea3` (2026-10-05; a clear pass takes the size of the mip level it
+clears, `src/dxmt/dxmt_context.cpp`); `830eb419` (2026-10-05; 32 vertex buffer slots instead of 16,
+`src/d3d11/d3d11_context_state.hpp`); `e94c312f` (2026-10-06, Marc-Aurel Zent; ResizeTarget lets go of the swap chain's lock before it
+resizes the window, `src/d3d11/d3d11_swapchain.cpp`); `9839e55f` (2026-10-26; the return point of a shader function call is read before
+the call is overwritten, `src/airconv/dxbc_converter_cfg.cpp`). The first three are on `bcd/d3d11-src` too, the first on `bcd/d3d9-x64`.
+
 ## Contributing
 
 Contributions are accepted under **GPL-3.0-or-later**. See `CONTRIBUTING.md`.
