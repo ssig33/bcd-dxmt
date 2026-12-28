@@ -312,6 +312,11 @@ clears, `src/dxmt/dxmt_context.cpp`); `830eb419` (2026-10-05; 32 vertex buffer s
 resizes the window, `src/d3d11/d3d11_swapchain.cpp`); `9839e55f` (2026-10-26; the return point of a shader function call is read before
 the call is overwritten, `src/airconv/dxbc_converter_cfg.cpp`). The first three are on `bcd/d3d11-src` too, the first on `bcd/d3d9-x64`.
 
+### Taken from Madeira's DXMT fork on 2026-12-29
+
+- **camhoc**: part of `759cc8db271` (`camhoc/dxmt`, 2026-12-28), `nvapi64.dll` stays loaded after it answered that there is no NVIDIA card
+  (`src/nvapi/nvapi.cpp`), on the terms of the commits taken on 2026-10-15 and later.
+
 ## Contributing
 
 Contributions are accepted under **GPL-3.0-or-later**. See `CONTRIBUTING.md`.
