@@ -3,6 +3,7 @@
 #include "com/com_pointer.hpp"
 #include "log/log.hpp"
 #include "nvapi_lite_common.h"
+#include "util_env.hpp"
 #include "util_string.hpp"
 #include "winemetal.h"
 #include "wsi_monitor.hpp"
@@ -36,9 +37,24 @@ CopyShortString(NvAPI_ShortString dst, const std::string &src) {
 static constexpr NvU32 kDriverVersion = 58157;
 static constexpr const char *kDriverBranch = "r580_00";
 
+/*
+ * nvapi-stay (env.MADEIRA_NVAPI_STAY = 0 turns it off): Windows has no nvapi64.dll without an NVIDIA card, so a DLL that is there and says
+ * "no NVIDIA card" is new to programs. SecretFlasherManaka frees this one after that answer and still calls it, a jump into unloaded code.
+ * After that answer the DLL stays loaded until the program ends.
+ */
+static void
+StayLoaded() {
+  static const bool stay = env::getEnvVar("MADEIRA_NVAPI_STAY") != "0";
+  HMODULE self = nullptr;
+  if (stay && !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                  reinterpret_cast<LPCWSTR>(&s_initialization_count), &self))
+    WARN("[nvapi-stay] could not stay loaded: ", GetLastError());
+}
+
 NVAPI_INTERFACE
 NvAPI_Initialize() {
   if (FAILED(DXGIGetDebugInterface1(0, DXMT_NVEXT_GUID, nullptr))) {
+    StayLoaded();
     return NVAPI_NVIDIA_DEVICE_NOT_FOUND;
   }
   s_initialization_count++;
