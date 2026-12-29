@@ -50,7 +50,7 @@
  * rather than pretending otherwise (WOW64_DESIGN.md 7.4 rule 4). */
 
 #define D3D9SHIM_API_VERSION 1u
-#define D3D9SHIM_API_HASH 0xf49329770a2bc97bull
+#define D3D9SHIM_API_HASH 0x34f6ce075ec5a6f8ull
 #define D3D9SHIM_OP_COUNT 324u
 
 enum d3d9shim_op {

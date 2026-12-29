@@ -326,21 +326,8 @@ static HRESULT STDMETHODCALLTYPE d3d9shim_D3D9Ex_GetDeviceCaps(IDirect3D9Ex *ifa
 static HMONITOR STDMETHODCALLTYPE d3d9shim_D3D9Ex_GetAdapterMonitor(IDirect3D9Ex *iface, UINT adapter_idx)
 {
     struct d3d9shim_d3d9 *_self = (struct d3d9shim_d3d9 *)iface;
-    struct d3d9_D3D9Ex_GetAdapterMonitor_params _p;
-    struct d3d9shim_device *_dev = d3d9shim_device_of(&_self->hdr);
-    HRESULT _hr;
-
-    _hr = d3d9shim_flush(_dev);
-    if (FAILED(_hr))
-        return NULL;
-    memset(&_p, 0, sizeof(_p));
-    _p.self = _self->hdr.native;
-    _p.adapter_idx = (uint32_t)adapter_idx;
-    if (d3d9shim_native_call(D3D9OP_D3D9Ex_GetAdapterMonitor, &_p, sizeof(_p))) {
-        d3d9shim_log_once("unix call failed: IDirect3D9Ex::GetAdapterMonitor");
-        return NULL;
-    }
-    return (HMONITOR)(ULONG_PTR)_p.ret;
+    (void)_self;
+    return d3d9shim_custom_D3D9Ex_GetAdapterMonitor(iface, adapter_idx);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d9shim_D3D9Ex_CreateDevice(IDirect3D9Ex *iface, UINT adapter_idx, D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS * parameters, struct IDirect3DDevice9 ** device)

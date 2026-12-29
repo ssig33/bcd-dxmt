@@ -341,6 +341,7 @@ extern WINBOOL STDMETHODCALLTYPE d3d9shim_shim_cursor_show(IDirect3DDevice9Ex *i
 /* custom bodies: the guest-side half is not mechanical -- setupFpu, the
  * focus-window hook, fullscreen styles, the cursor, GetDC's
  * D3DKMTCreateDCFromMemory, the per-HWND client-size cache (8.2(b)/(d)). */
+extern HMONITOR STDMETHODCALLTYPE d3d9shim_custom_D3D9Ex_GetAdapterMonitor(IDirect3D9Ex *iface, UINT adapter_idx);
 extern HRESULT STDMETHODCALLTYPE d3d9shim_custom_D3D9Ex_CreateDevice(IDirect3D9Ex *iface, UINT adapter_idx, D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS * parameters, struct IDirect3DDevice9 ** device);
 extern HRESULT STDMETHODCALLTYPE d3d9shim_custom_D3D9Ex_CreateDeviceEx(IDirect3D9Ex *iface, UINT adapter_idx, D3DDEVTYPE device_type, HWND focus_window, DWORD flags, D3DPRESENT_PARAMETERS * parameters, D3DDISPLAYMODEEX * mode, struct IDirect3DDevice9Ex ** device);
 extern HRESULT STDMETHODCALLTYPE d3d9shim_custom_Device9Ex_SetCursorProperties(IDirect3DDevice9Ex *iface, UINT hotspot_x, UINT hotspot_y, IDirect3DSurface9 * bitmap);

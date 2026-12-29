@@ -1,7 +1,7 @@
 /*
  * d3d9shim_custom.c -- the slot bodies whose guest-side half is not mechanical
  *
- * d3d9_api.py marks eleven slots `custom` because the generated body cannot
+ * d3d9_api.py marks twelve slots `custom` because the generated body cannot
  * express what they have to do on the guest side: setupFpu on the creating
  * thread, the focus-window hook, the fullscreen restyle, the cursor bitmap,
  * GetDC's D3DKMTCreateDCFromMemory, and the per-HWND client-size cache that
@@ -35,6 +35,52 @@
 #include <string.h>
 
 #include "d3d9shim_object.h"
+
+/* ------------------------------------------------------------------------
+ * GetAdapterMonitor
+ * ------------------------------------------------------------------------ */
+
+/* d3d9-native-monitor: the native frontend has no user32, so its monitor is the placeholder 1
+ * (wsi_monitor_headless.cpp). A game hands the value to GetMonitorInfo, which refuses it (Spelunky: "Error
+ * getting monitor info"). There is one monitor here: answer with user32's own handle for it, as the emulated
+ * Direct3D 9 does. env.MADEIRA_D3D9_NATIVE_MONITOR = 0: the placeholder, as before. */
+static int native_monitor(void)
+{
+    static LONG on = -1;
+
+    if (on < 0) {
+        char value[8];
+        DWORD len = GetEnvironmentVariableA("MADEIRA_D3D9_NATIVE_MONITOR", value, sizeof(value));
+        InterlockedExchange(&on, !(len == 1 && value[0] == '0'));
+    }
+    return on;
+}
+
+HMONITOR STDMETHODCALLTYPE
+d3d9shim_custom_D3D9Ex_GetAdapterMonitor(IDirect3D9Ex *iface, UINT adapter_idx)
+{
+    static const POINT origin = {0, 0};
+    struct d3d9shim_d3d9 *self = (struct d3d9shim_d3d9 *)iface;
+    struct d3d9_D3D9Ex_GetAdapterMonitor_params p;
+    HMONITOR monitor;
+
+    if (FAILED(d3d9shim_flush(d3d9shim_device_of(&self->hdr))))
+        return NULL;
+    memset(&p, 0, sizeof(p));
+    p.self = self->hdr.native;
+    p.adapter_idx = (uint32_t)adapter_idx;
+    if (d3d9shim_native_call(D3D9OP_D3D9Ex_GetAdapterMonitor, &p, sizeof(p))) {
+        d3d9shim_log_once("unix call failed: IDirect3D9Ex::GetAdapterMonitor");
+        return NULL;
+    }
+    monitor = (HMONITOR)(ULONG_PTR)p.ret;
+    if (monitor && native_monitor()) {
+        HMONITOR primary = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+        if (primary)
+            monitor = primary;
+    }
+    return monitor;
+}
 
 /* ------------------------------------------------------------------------
  * CreateDevice / CreateDeviceEx

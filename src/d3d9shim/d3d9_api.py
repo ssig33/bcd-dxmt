@@ -619,7 +619,7 @@ INTERFACES = [
             M(14, 'GetDeviceCaps', 'HRESULT', [A('u32', 'UINT', 'adapter_idx'), A('u32', 'D3DDEVTYPE', 'device_type'), A('out_struct:D3DCAPS9', 'D3DCAPS9 *', 'caps')],
                disp='sync', flush=True),
             M(15, 'GetAdapterMonitor', 'HMONITOR', [A('u32', 'UINT', 'adapter_idx')],
-               disp='sync', flush=True),
+               disp='sync', flush=True, custom=True),
             M(16, 'CreateDevice', 'HRESULT', [A('u32', 'UINT', 'adapter_idx'), A('u32', 'D3DDEVTYPE', 'device_type'), A('hwnd', 'HWND', 'focus_window'), A('u32', 'DWORD', 'flags'), A('inout_struct:D3DPRESENT_PARAMETERS', 'D3DPRESENT_PARAMETERS *', 'parameters'), A('iface_out:IDirect3DDevice9', 'struct IDirect3DDevice9 **', 'device')],
                disp='sync', flush=True, custom=True),
             M(17, 'GetAdapterModeCountEx', 'UINT', [A('u32', 'UINT', 'adapter_idx'), A('in_struct:D3DDISPLAYMODEFILTER', 'const D3DDISPLAYMODEFILTER *', 'filter')],
