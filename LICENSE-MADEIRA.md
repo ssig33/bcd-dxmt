@@ -317,6 +317,11 @@ the call is overwritten, `src/airconv/dxbc_converter_cfg.cpp`). The first three 
 - **camhoc**: part of `759cc8db271` (`camhoc/dxmt`, 2026-12-28), `nvapi64.dll` stays loaded after it answered that there is no NVIDIA card
   (`src/nvapi/nvapi.cpp`), on the terms of the commits taken on 2026-10-15 and later.
 
+### Taken from Madeira's DXMT fork on 2026-12-30
+
+- **camhoc**: part of `2f3a076ed1b` (`camhoc/dxmt`, 2026-12-29), the native Direct3D 9 frontend answers `GetAdapterMonitor` with user32's monitor
+  (`src/d3d9shim`), on the terms of the commits taken on 2026-10-15 and later.
+
 ## Contributing
 
 Contributions are accepted under **GPL-3.0-or-later**. See `CONTRIBUTING.md`.
